@@ -1,0 +1,30 @@
+# VA Table 依存ライブラリ
+# いずれもローカルで完結するもの（外部と通信しない）。MIT License と両立するものだけを使う（PyMuPDF〔AGPL-3.0〕は使わない）。
+# 足したら tests\test_license.py の RUNTIME_PACKAGES と scripts\make_notices.py の COMPONENTS にも足す
+
+# PDF の作成（字・罫線・線を描き、書体を埋め込む）。BSD
+reportlab>=4.0
+
+# PDF の仕上げ（識別子・文書情報）と、識別子の読み出し。BSD-3
+pypdf>=6.0
+
+# PDF の字の読み取り（開き直したときの対応表の作り直し）。MIT（pdfminer.six も MIT）
+pdfplumber>=0.11
+
+# プレビュー・印刷（PDF のページを画像にする。PDFium）。Apache-2.0・BSD-3
+pypdfium2>=5.0
+
+# 書体ファイルの埋め込みの許可（fsType）の確認。MIT
+fonttools>=4.40
+
+# Excel のファイル（.xlsx・.xlsm）の取り込み。MIT（et_xmlfile も MIT）
+openpyxl>=3.1
+
+# ボタンのアイコン・プレビューの画像。MIT-CMU
+Pillow>=10.0
+
+# テスト
+pytest>=8.0
+
+# 実行ファイル化（配布用）
+pyinstaller>=6.0

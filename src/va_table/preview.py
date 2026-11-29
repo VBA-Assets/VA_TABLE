@@ -1,0 +1,165 @@
+"""プレビュー（組んだ PDF の、今のシートのページ。app.MainWindow の部品。mixin。VA Document の preview.py にあたる）。"""
+import time
+import tkinter as tk
+from tkinter import ttk
+
+from . import config, printing, theme
+from .pdfwriter import pdf_bytes
+
+REFRESH_DELAY_MS = 500
+REFRESH_DELAY_MAX_MS = 2000      # 作り直しに時間のかかる大きい表では、この長さまで、手が止まるのを待つ
+PREVIEW_DEFAULT_WIDTH = 420
+
+
+class PreviewMixin:
+    def _build_preview(self, pane):
+        """プレビュー（PDF の名前・［印刷］・ページの番号と、今のシートのページ）。"""
+        self._preview_row = row = ttk.Frame(pane)
+        row.pack(fill="x")
+        self.page_label = ttk.Label(row, style="Note.TLabel", anchor="e", padding=(0, 0, 0, 4))
+        self.page_label.pack(side="right")
+        self.pdf_name_label = ttk.Label(row, style="Note.TLabel", anchor="w", padding=(0, 0, 0, 4))
+        self.pdf_name_label.pack(side="left")
+        self.print_button = ttk.Button(row, text="印刷", style="Small.TButton", command=self.on_print,
+                                       state="normal" if printing.available() else "disabled")
+        self.print_button.pack(side="left", padx=(8, 0), pady=(0, 4))
+        holder = ttk.Frame(pane)
+        holder.pack(fill="both", expand=True)
+        self.canvas = tk.Canvas(holder, yscrollincrement=20)
+        bar = ttk.Scrollbar(holder, orient="vertical", command=self.canvas.yview)
+        # 送ったら、見えてきたページを画像にする（_render_visible_pages）
+        self.canvas.configure(yscrollcommand=lambda first, last: (bar.set(first, last),
+                                                                 self.after_idle(self._render_visible_pages)))
+        bar.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.canvas.bind("<Configure>", lambda e: self._draw_preview())
+        self.canvas.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(-3 if e.delta > 0 else 3, "units"))
+        # プレビューをクリックすると、そのセルを表で選ぶ
+        self.canvas.bind("<Button-1>", self.on_preview_click)
+
+    # ======================================================================
+    # プレビュー
+    # ======================================================================
+
+    def refresh(self, delay=False):
+        if self._refresh_job is not None:
+            self.after_cancel(self._refresh_job)
+            self._refresh_job = None
+        if delay:
+            # 作り直しに時間のかかった表ほど、手が止まるのを長く待つ
+            wait = max(REFRESH_DELAY_MS, min(REFRESH_DELAY_MAX_MS, int(self.__dict__.get("_preview_seconds", 0) * 1000)))
+            self._refresh_job = self.after(wait, self._delayed_refresh)
+            return
+        started = time.perf_counter()
+        self._render_preview()
+        self._preview_seconds = time.perf_counter() - started
+
+    def _delayed_refresh(self):
+        self._refresh_job = None
+        if self.grid.editor is not None:
+            self.refresh(delay=True)        # セルに字を打っている間は、作り直さない（打つのが止まるため）
+        else:
+            self.refresh()
+
+    def _render_preview(self):
+        """組んだ PDF を作り直し、今のシートのページを出す（プレビューを隠しているときは作らない）。"""
+        if not self.preview_var.get():
+            return
+        from .pdfpages import PdfPages
+        try:
+            lays = self.session.layouts(highlight=True)
+            data = pdf_bytes(lays, self.session.settings, highlight=True)
+        except Exception as e:
+            self.errors.record(e, "プレビュー")
+            self.status.configure(text="プレビューを作れませんでした。［ヘルプ］→［診断情報をコピー］の内容を添えて、ご連絡ください。")
+            return
+        if self._preview_doc is not None:
+            self._preview_doc.close()
+        self._preview_doc = PdfPages(data)
+        self._preview_layouts = lays
+        self._draw_preview()
+
+    def _draw_preview(self):
+        """今のシートのページを、表を分けた形に並べて出す（横のページは右へ、縦のページは下へ）。横のページがすべて欄の幅に
+        入り、1ページが欄の高さに入る大きさにする。下に続くときは、スクロールして見る。画像にするのは、見えているページだけ
+        とする（ページの多い表でも重くならないように。VA Document の確認表示と同じ。2026-11-29 班長指示）。"""
+        c = self.canvas
+        c.delete("all")
+        self._preview_images, self._preview_places = {}, []
+        doc = self._preview_doc
+        lays = getattr(self, "_preview_layouts", None)
+        if doc is None or not lays:
+            return
+        pages = [k for k, lay in enumerate(lays) if lay.sheet_index == self.sheet_index and k < len(doc)]
+        if not pages:
+            return
+        across = sorted({lays[k].col_range for k in pages})
+        down = sorted({lays[k].row_range for k in pages})
+        page_w, page_h = doc.size(pages[0])
+        cw, ch = max(c.winfo_width(), 50), max(c.winfo_height(), 50)
+        pad = 10
+        zoom = min((cw - pad * (len(across) + 1)) / (len(across) * page_w), (ch - 2 * pad) / page_h)
+        zoom = max(zoom, 0.05)
+        bottom = 0
+        width, height = max(1, round(page_w * zoom)), max(1, round(page_h * zoom))
+        total = len(across) * width + (len(across) - 1) * pad
+        for k in pages:
+            col, row = across.index(lays[k].col_range), down.index(lays[k].row_range)
+            x0 = max(pad, (cw - total) // 2) + col * (width + pad)
+            y0 = pad + row * (height + pad)
+            c.create_rectangle(x0 - 1, y0 - 1, x0 + width, y0 + height, outline=theme.BORDER, fill=theme.FIELD_BG)
+            self._preview_places.append((x0, y0, width, height, zoom, k))
+            bottom = max(bottom, y0 + height + pad)
+        c.configure(scrollregion=(0, 0, cw, max(ch, bottom)))
+        if self.sheet_index != getattr(self, "_preview_sheet", None):
+            self._preview_sheet = self.sheet_index
+            c.yview_moveto(0)
+        first, last = pages[0] + 1, pages[-1] + 1
+        number = f"{first}" if first == last else f"{first}〜{last}"
+        self.page_label.configure(text=f"{number} / {len(doc)} ページ")
+        self._render_visible_pages()
+
+    def _render_visible_pages(self):
+        """プレビューの、見えているページ（とその前後1ページ分の高さ）を画像にする。画像にしたページは、そのままにする。"""
+        c, doc = self.canvas, self._preview_doc
+        places = getattr(self, "_preview_places", [])
+        if doc is None or not places:
+            return
+        height = c.winfo_height() if c.winfo_height() > 1 else self.winfo_screenheight()
+        top = c.canvasy(0)
+        for x0, y0, w, h, zoom, k in places:
+            if k in self._preview_images or k >= len(doc) or y0 + h < top - h or y0 > top + height + h:
+                continue
+            self._preview_images[k] = tk.PhotoImage(data=doc.render(k, zoom).png())
+            c.create_image(x0, y0, image=self._preview_images[k], anchor="nw")
+
+    def on_preview_click(self, event):
+        lays = getattr(self, "_preview_layouts", None)
+        x, y = self.canvas.canvasx(event.x), self.canvas.canvasy(event.y)
+        for x0, y0, w, h, zoom, k in getattr(self, "_preview_places", []):
+            if lays and k < len(lays) and x0 <= x < x0 + w and y0 <= y < y0 + h:
+                cell = lays[k].cell_at((x - x0) / zoom, (y - y0) / zoom)
+                if cell is not None:
+                    self.grid.select(*cell)
+                    self.grid.body.focus_set()
+                return
+
+    def on_toggle_preview(self):
+        show = bool(self.preview_var.get())
+        self.cfg.preview_visible = show
+        config.save(self.cfg)
+        panes = [str(p) for p in self.panes.panes()]
+        if show and str(self._preview_pane) not in panes:
+            self.panes.add(self._preview_pane, before=self._work_pane, width=self.cfg.preview_width or PREVIEW_DEFAULT_WIDTH,
+                           minsize=200, stretch="never")
+            self.refresh()
+        elif not show and str(self._preview_pane) in panes:
+            self._remember_preview_width()
+            self.panes.forget(self._preview_pane)
+
+    def _remember_preview_width(self):
+        try:
+            if str(self._preview_pane) in [str(p) for p in self.panes.panes()]:
+                self.cfg.preview_width = self._preview_pane.winfo_width()
+        except tk.TclError:
+            pass
