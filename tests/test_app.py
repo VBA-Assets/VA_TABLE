@@ -676,6 +676,53 @@ def test_page_boxes_and_preview(app):
     assert app.current_sheet.pages_tall == 1
 
 
+def test_current_row_in_table_and_preview(app, monkeypatch):
+    """カーソルのある行の地を、表では表の幅いっぱいに、プレビューではその行を置いたページの帯に、薄い灰色にする（VA Document の
+    現在行と同じ色。2026-12-02 班長指示）。白紙のシートでは付けない。プレビューの帯が見えていなければ、見える所へ送る。"""
+    from va_table import theme
+    g, sh = app.grid, app.current_sheet
+    app.preview_var.set(True)
+    # 試験では画面に出さないので、プレビューの欄の大きさを決めておく
+    monkeypatch.setattr(app.canvas, "winfo_width", lambda: 600)
+    monkeypatch.setattr(app.canvas, "winfo_height", lambda: 800)
+    app.refresh()
+    g.select(2, 1)
+    assert not g.body.find_withtag("curline") and not app.canvas.find_withtag("currow")     # 白紙
+    sh.insert_rows(sh.rows, 140)
+    for r in range(200):
+        sh.set_text(r, 0, f"字{r}")
+    app.pages_tall_box.set("3")
+    app.on_pages("pages_tall")
+    app.refresh()
+    app.canvas.yview_moveto(0)
+    g.select(2, 1)
+    (item,) = g.body.find_withtag("curline")
+    assert g.body.coords(item) == [0, g.cy(2), g.cx(sh.cols), g.cy(3)]
+    assert g.body.itemcget(item, "fill") == theme.CURRENT_LINE_BG
+    assert g.body.find_all()[0] == item         # いちばん下（セルの境目の線・選んだ範囲の地・字の下）
+    g.select(150, 0)
+    (item,) = g.body.find_withtag("curline")
+    assert g.body.coords(item)[1] == g.cy(150)
+    # プレビュー：150 行目のあるページにだけ帯があり、そのページが見えている。帯の字のない所は灰色
+    lays = app._preview_layouts
+    (place,) = [p for p in app._preview_places if lays[p[5]].row_range[0] <= 150 < lays[p[5]].row_range[1]]
+    x0, y0, w, h, zoom, k = place
+    (band,) = app.canvas.find_withtag("currow")
+    bx, by = app.canvas.coords(band)
+    lay = lays[k]
+    assert abs(by - (y0 + lay.cell_rect(150, 0)[1] * zoom)) <= 1 and x0 <= bx < x0 + w
+    view_top = app.canvas.canvasy(0)          # 帯のところまで送った
+    assert 0 < view_top <= by < view_top + 800
+    image = app._current_row_images[0]
+    hex_color = "#%02x%02x%02x" % tuple(image.get(image.width() - 2, image.height() // 2))
+    assert hex_color == theme.CURRENT_LINE_BG
+    # プレビューを隠しているときは描かない
+    app.preview_var.set(False)
+    g.select(3, 0)
+    assert not app.canvas.find_withtag("currow")
+    app.preview_var.set(True)
+
+
 def test_title_lines_from_right_click_menu(app):
     """右クリックのメニューで見出しの行・列を決め、もう一度選ぶとやめる。表の番号・名前に青い帯が付き、Ctrl+Z で戻る。"""
     g, sh = app.grid, app.current_sheet

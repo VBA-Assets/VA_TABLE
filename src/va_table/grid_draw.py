@@ -1,7 +1,7 @@
 """表の画面の描画（grid.Grid の部品。mixin）。
 
 大きい表でも重くしない作り（2026-11-29 班長指示「カーソルの移動が遅い」）：
-・選んだ範囲を変えるだけのときは、表は描き直さず、選択の枠・地と見出しの色だけを描き直す（redraw_selection）。
+・選んだ範囲を変えるだけのときは、表は描き直さず、選択の枠・地、現在行の地と見出しの色だけを描き直す（redraw_selection）。
 ・字は、見えている行と、その上下 DRAW_MARGIN_ROWS 行だけを描き、送ったら、足りない行を足して、離れた行を消す。
 ・行・列の境目の画素（Grid._positions）と、画面の書体の字の幅（Grid._advance）は、覚えて使う。
 ・続きの字は、PDF の位置と RUN_TOLERANCE 画素より離れない間は、1つの部品にまとめて描く（_put_chars。1字ずつの部品だと、
@@ -88,7 +88,7 @@ class GridDraw:
             for k in new - old:
                 head.itemconfigure(items[k], fill=HEAD_SELECTED_BG)
             self._head_on[axis] = new
-        self.body.delete("sel", "selfill")
+        self.body.delete("sel", "selfill", "curline")
         self._draw_selection()
         self._place_caret()         # IME の変換中の字が、今のセルに出るように
         self._place_editor()
@@ -398,14 +398,22 @@ class GridDraw:
         return x0, y0, x1, y1
 
     def _draw_selection(self):
-        """選んだ範囲の地（字の下）と枠（字の上）を描く。"""
+        """選んだ範囲の地（字の下）と枠（字の上）を描く。カーソルのある行の地は、表の幅いっぱいに薄い灰色にする（現在行の
+        強調表示。VA Document のエディターと同じ色。プレビューも同じ行を灰色にする。preview._draw_current_row。2026-12-02
+        班長指示）。いちばん下に置き、選んだ範囲の地・セルの境目の線・字の印の色が見えるようにする。"""
         b = self.body
+        s = self.sheet
+        if s.has_content():
+            r = self.cursor[0]
+            b.create_rectangle(0, self.cy(r), self.cx(s.cols), self.cy(r + 1), fill=theme.CURRENT_LINE_BG, outline="",
+                               tags="curline")
         ranges = self.ranges()
         # 選んだ範囲の地（範囲を足していれば、1つのセルの範囲も塗る）
         for r1, c1, r2, c2 in ranges:
             if len(ranges) > 1 or (r1, c1) != (r2, c2):
                 b.create_rectangle(*self._range_px(r1, c1, r2, c2), fill=SELECT_FILL, outline="", tags="selfill")
         b.tag_lower("selfill")
+        b.tag_lower("curline")
         if self.connector is not None:
             return
         for box in ranges[:-1]:             # Ctrl で足す前に選んでいた範囲は、細い枠

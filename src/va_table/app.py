@@ -412,6 +412,7 @@ class MainWindow(RibbonMixin, PreviewMixin, HelpMixin, TableMixin, FileMixin, Ai
         if self._refresh_job is not None:
             self.refresh(delay=True)        # セルを移っている間は、プレビューの作り直しを待つ（矢印キーが重くならないように）
         self._show_cell_info()
+        self._draw_current_row(scroll=True)     # プレビューの現在行の帯（preview.py）
         g = self.grid
         if g.connector is not None and g.connector < len(self.current_sheet.connectors):
             self.line_kind.set(self.current_sheet.connectors[g.connector].kind)

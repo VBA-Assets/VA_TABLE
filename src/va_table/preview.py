@@ -1,4 +1,5 @@
 """プレビュー（組んだ PDF の、今のシートのページ。app.MainWindow の部品。mixin。VA Document の preview.py にあたる）。"""
+import io
 import time
 import tkinter as tk
 from tkinter import ttk
@@ -9,6 +10,13 @@ from .pdfwriter import pdf_bytes
 REFRESH_DELAY_MS = 500
 REFRESH_DELAY_MAX_MS = 2000      # 作り直しに時間のかかる大きい表では、この長さまで、手が止まるのを待つ
 PREVIEW_DEFAULT_WIDTH = 420
+
+
+def _png(image):
+    """Pillow の画像を PNG のバイト列にする（Tk の PhotoImage に渡す。画面に出すだけなので、圧縮は軽くする）。"""
+    buf = io.BytesIO()
+    image.save(buf, "PNG", compress_level=1)
+    return buf.getvalue()
 
 
 class PreviewMixin:
@@ -85,7 +93,7 @@ class PreviewMixin:
         とする（ページの多い表でも重くならないように。VA Document の確認表示と同じ。2026-11-29 班長指示）。"""
         c = self.canvas
         c.delete("all")
-        self._preview_images, self._preview_places = {}, []
+        self._preview_images, self._preview_places, self._preview_pixels = {}, [], {}
         doc = self._preview_doc
         lays = getattr(self, "_preview_layouts", None)
         if doc is None or not lays:
@@ -119,19 +127,76 @@ class PreviewMixin:
         self.page_label.configure(text=f"{number} / {len(doc)} ページ")
         self._render_visible_pages()
 
-    def _render_visible_pages(self):
-        """プレビューの、見えているページ（とその前後1ページ分の高さ）を画像にする。画像にしたページは、そのままにする。"""
+    def _render_visible_pages(self, draw_row=True):
+        """プレビューの、見えているページ（とその前後1ページ分の高さ）を画像にする。画像にしたページは、そのままにする。
+        新しく画像にしたページがあれば、現在行の帯を描き直す（draw_row。帯はページの画像から切り出すため）。"""
         c, doc = self.canvas, self._preview_doc
         places = getattr(self, "_preview_places", [])
         if doc is None or not places:
             return
         height = c.winfo_height() if c.winfo_height() > 1 else self.winfo_screenheight()
         top = c.canvasy(0)
+        rendered = False
         for x0, y0, w, h, zoom, k in places:
             if k in self._preview_images or k >= len(doc) or y0 + h < top - h or y0 > top + height + h:
                 continue
-            self._preview_images[k] = tk.PhotoImage(data=doc.render(k, zoom).png())
+            self._preview_pixels[k] = doc.render(k, zoom).image()
+            self._preview_images[k] = tk.PhotoImage(data=_png(self._preview_pixels[k]))
             c.create_image(x0, y0, image=self._preview_images[k], anchor="nw")
+            rendered = True
+        if rendered and draw_row:
+            self._draw_current_row()
+
+    def _current_row_bands(self):
+        """表のカーソルのある行を置いた所の [(ページ, 左, 上, 右, 下)]（ページの番号と、ポイント。ページの上から）。横に分けた
+        ページのそれぞれと、各ページに繰り返す見出しの行にも付ける。字・罫線・コネクタのないシートでは付けない。"""
+        lays = getattr(self, "_preview_layouts", None)
+        if not self.preview_var.get() or not lays or not self.current_sheet.has_content():
+            return []
+        r = self.grid.cursor[0]
+        bands = []
+        for place in getattr(self, "_preview_places", []):
+            k = place[5]
+            for part in lays[k].parts():
+                (r1, r2), (c1, c2) = part.row_range, part.col_range
+                if r1 <= r < r2 and c1 < c2:
+                    s = part.sheet
+                    bands.append((place, part.x(s.col_x(c1)), part.y(s.row_y(r)), part.x(s.col_x(c2)),
+                                  part.y(s.row_y(r + 1))))
+        return bands
+
+    def _draw_current_row(self, scroll=False):
+        """表のカーソルのある行を、プレビューでも薄い灰色の地にする（表の現在行と同じ色。VA Document のプレビューの現在行と
+        同じ作り：ページの画像から行の帯を切り出し、灰色を掛け合わせた画像を上に重ねる。字・蛍光ペン・仮名化した語の色は、
+        そのまま見える。2026-12-02 班長指示）。帯は表の幅（そのページに置いた列）だけとする。scroll なら、帯が1つも
+        見えていないときに、最初の帯が上から3分の1の高さに来るように送る（VA Document と同じ）。"""
+        from PIL import Image, ImageChops
+        c = self.canvas
+        c.delete("currow")
+        self._current_row_images = []
+        bands = self._current_row_bands()
+        if not bands:
+            return
+        if scroll:
+            view_top, view_h = c.canvasy(0), c.winfo_height()
+            spans = [(y0 + top * zoom, y0 + bottom * zoom) for (_, y0, _, _, zoom, _), _, top, _, bottom in bands]
+            if not any(a < view_top + view_h and b > view_top for a, b in spans):
+                total = float(c.cget("scrollregion").split()[3] or 1)
+                c.yview_moveto(max(0.0, (spans[0][0] - view_h / 3) / total))
+                self._render_visible_pages(draw_row=False)
+        for (x0, y0, _, _, zoom, k), left, top, right, bottom in bands:
+            page = self._preview_pixels.get(k)
+            if page is None:            # まだ画像にしていないページ（画像にしたときに描く）
+                continue
+            box = (max(0, round(left * zoom)), max(0, round(top * zoom)),
+                   min(page.width, round(right * zoom)), min(page.height, max(round(top * zoom) + 1, round(bottom * zoom))))
+            if box[2] <= box[0] or box[3] <= box[1]:
+                continue
+            band = page.crop(box)
+            # 白は灰色に、字の黒は黒のままになる（掛け合わせ）
+            image = tk.PhotoImage(data=_png(ImageChops.multiply(band, Image.new(band.mode, band.size, theme.CURRENT_LINE_BG))))
+            self._current_row_images.append(image)
+            c.create_image(x0 + box[0], y0 + box[1], image=image, anchor="nw", tags="currow")
 
     def on_preview_click(self, event):
         lays = getattr(self, "_preview_layouts", None)

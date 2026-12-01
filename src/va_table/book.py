@@ -245,6 +245,11 @@ class Sheet:
         else:
             self.cells.pop((r, c), None)
 
+    def has_content(self):
+        """表に字・罫線・コネクタのどれかがあるか（ないときは、表とプレビューに現在行の地の色を付けない。字のない白紙で
+        1行目だけが灰色に見えないように。VA Document の現在行の強調表示と同じ。2026-12-02）。"""
+        return bool(self.cells or self.hlines or self.vlines or self.connectors)
+
     # ---------- フィルタで隠れた行 ----------
 
     def shown_rows(self, first=0, last=None):
