@@ -15,7 +15,8 @@
     B3: 字                  セルの字（記号入り。セルの中の改行は <br>）
     [HLINE] 3 B-D 細線      横の罫線（3行目の上の辺の、B 列から D 列まで）
     [VLINE] C 2-5 細線      縦の罫線（C 列の左の辺の、2行目から5行目まで）
-    [CONNECT] B2 D5 下へ 外周から 手前で曲げる 細線    コネクタ（家系図の線）
+    [CONNECT] B2 D5 下へ 外周から 手前で曲げる 細線    コネクタ（家系図の線。最後に × があれば、線の中央に×）
+    [DIAGONAL] × B4 D7:E8   斜線を引く範囲（範囲の全体の対角に引く。× は両方の向き、ほかに 右下がり・右上がり）
 ・AI の回答は、区切りの行から下を1つのコードブロックで返させる。読み込むときは、区切りの行より上（AI への指示・前置き）と、
   コードブロックの閉じの記号から下（AI の結び）を捨てる。AI の画面が混ぜる内部の目印の行（<?thinking_complete?> など）も除く。
 """
@@ -28,8 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import marks
-from .book import (AREAS, DEFAULT_FONT_SIZE, DIRECTIONS, LINE_KINDS, MAX_COLS, MAX_FONT_SIZE, MAX_PAGES, MAX_ROWS, MAX_SIZE_MM,
-                   MIN_FONT_SIZE, MIN_SIZE_MM, Book, Connector, Sheet, address, col_index, col_name, parse_address,
+from .book import (AREAS, DEFAULT_FONT_SIZE, DIAG_DIRS, DIAG_DOWN, DIAG_UP, DIRECTIONS, LINE_KINDS, MAX_COLS,
+                   MAX_FONT_SIZE, MAX_PAGES, MAX_ROWS, MAX_SIZE_MM, MIN_FONT_SIZE, MIN_SIZE_MM, Book, Connector, Sheet, address, col_index, col_name, parse_address,
                    parse_range, range_address)
 from .doctypes import (DEFAULT_DOC_TYPE, DOC_TYPES, ORIENTATION_LABELS, PAGE_NUMBER_BOTTOM_CENTER, PAGE_NUMBER_LABELS,
                        PORTRAIT)
@@ -62,7 +63,8 @@ PROMPT = """このファイルは、ツール「VA Table」の構文ファイル
 ・[HEADER] と [FOOTER]：ページの上と下の余白に出す字。
 ・「B3: 字」：B 列の3行目のセルの字。字のないセルは書いていない。セルの中の改行は <br> で表す。
 ・[HLINE] 3 B-D 細線：3行目の上の辺の、B 列から D 列までの横の罫線（最後の行の下の辺は、その次の行の番号で表す）。[VLINE] C 2-5 細線：C 列の左の辺の、2行目から5行目までの縦の罫線。線の種類は 細線・点線・太線・二重線。
-・[CONNECT] B2 D5 下へ 外周から 手前で曲げる 細線：B2 のセルから D5 のセルへ引く線（家系図の線）。始点と終点は、B2:C3 のようにセルの範囲のこともある（範囲の全体の位置と大きさで線を置く）。「右へ」は終点の左端に、「下へ」は終点の上端につなぐ。「外周から」「中央から」は始点のどこから引くか、「手前で曲げる」「真ん中で曲げる」は、途中で直角に曲がる位置である。
+・[CONNECT] B2 D5 下へ 外周から 手前で曲げる 細線：B2 のセルから D5 のセルへ引く線（家系図の線）。始点と終点は、B2:C3 のようにセルの範囲のこともある（範囲の全体の位置と大きさで線を置く）。「右へ」は終点の左端に、「下へ」は終点の上端につなぐ。「外周から」「中央から」は始点のどこから引くか、「手前で曲げる」「真ん中で曲げる」は、途中で直角に曲がる位置である。線の種類の後ろに「×」があれば、線の中央に小さな×を付ける（家系図で、離婚した夫婦の線に付ける）。
+・[DIAGONAL] × B4 D7:E8：斜線を引く範囲（B4 のセルと、D7 から E8 まで）。範囲の全体の対角に引く。× は右下がりと右上がりの2本（家系図で、亡くなった人の箱に引く）、右下がり は左上から右下へ1本、右上がり は左下から右上へ1本である。
 セルの字の先頭の「:-: 」は中央揃え、「--: 」は右揃え、「->2 」はセルの中の左インデント（数字が全角の字数）の記号である（記号の後に半角空白を1つ置く）。**語** は太字、*語* は傍点（字の上の点）、[語]{5} は語を5字の幅に均等に割り付ける記号、==語== は私が画面で付けた目印（蛍光ペン。PDF には出ない）である。
 区切りの行には、文書ID・版と、文書の種類などの設定が書いてある。VA Table は、回答の最初の行にある区切りの行で、どの表のどの版をもとにした回答かを確かめる。区切りの行がないと、回答を取り込めない。
 
@@ -72,11 +74,11 @@ VA Table に取り込ませるだけで、実名に戻った表が正しい形�
 3　実行
 必ず達成すること：
 ・記号（〔人名Ａ〕など）は、括弧と中の字（枝番も）を含めて一字も変えずに書く。言い換えない。新しい記号を作らない。記号の中身を推測しない。
-・[SHEET] [COLS] [ROWS] [FONTSIZE] [WRAP] [PAGES] [TITLEROWS] [TITLECOLS] [HEADER] [TITLE] [FOOTER] [HLINE] [VLINE] [CONNECT] の行は、私が求めたときを除き、変えない。
+・[SHEET] [COLS] [ROWS] [FONTSIZE] [WRAP] [PAGES] [TITLEROWS] [TITLECOLS] [HEADER] [TITLE] [FOOTER] [HLINE] [VLINE] [CONNECT] [DIAGONAL] の行は、私が求めたときを除き、変えない。
 ・セルの字を書くときは、「番地: 字」の形を守る（番地は半角の英大文字と数字）。セルの中で改行するときは <br> を使い、1つのセルは1行に書く。
 ・セルの字の先頭の配置の記号（:=: :-: --: ->2 など）と、太字・傍点・均等割付・蛍光ペンの記号は、元のまま残す。新しく付けるのは、私が求めたときだけとする。
 ・依頼がセルの字の書き直しである場合は、依頼した箇所以外の字を変えない（要約・言い換えをしない）。
-最終状態：回答を VA Table に取り込むと、記号がすべて実名に戻り、表の形（列の幅・行の高さ・字の大きさ・罫線・線）が元の表と同じに保たれている。
+最終状態：回答を VA Table に取り込むと、記号がすべて実名に戻り、表の形（列の幅・行の高さ・字の大きさ・罫線・線・斜線）が元の表と同じに保たれている。
 
 4　使えるもの・制約
 ・記号の後に「さん」「様」などを付けるのは構わない。
@@ -99,8 +101,9 @@ PREVIOUS_PROMPTS = {
     "27800d65affd28bb9b7ca3ad7efcf347570f78034ea3bbca9f2898a390c9273b",   # Ver100（[TITLEROWS]。2026-11-29）
     "0e679a43a197af1af25c5442aaf2690c41b4bed11034579960e8fd37c3bf8741",   # Ver100（[TITLE]。2026-11-29）
     "20bec7575ad4a2955df3061db72233a7ceb0e82c18f74b3aed2810266366b74b",   # Ver100（[FILTER]・[HIDDEN]。2026-11-29）
+    "9376462853004ff22dc0ec222d9f6130592eb4f3120877d838eb7b076fa15654",   # Ver100・Ver101（公開した形。枝番の形）
 }
-PROMPT_SHA256 = "9376462853004ff22dc0ec222d9f6130592eb4f3120877d838eb7b076fa15654"   # Ver100（枝番の形。2026-11-29 に [FILTER]・[HIDDEN] を外して戻した）
+PROMPT_SHA256 = "d76604f9cb105b1f3f84fa83ade902edd390b3fd871450406f721a5a81fe2305"   # [DIAGONAL]・[CONNECT] の ×（2026-12-05）
 
 
 def prompt_hash(text):
@@ -389,22 +392,48 @@ def _read_vline(sheet, rest):
         sheet.vlines[(r, col_index(col))] = kind
 
 
+CROSS_WORD = "×"                # 構文ファイルで、コネクタの中央の×と、右下がりと右上がりの両方の斜線（×）を表す字
+
+
 def _write_connectors(sheet):
     return [f"{range_address(*k.start)} {range_address(*k.end)} {k.direction} "
             f"{FROM_CENTER if k.from_center else FROM_EDGE} "
-            f"{CORNER_BEFORE_END if k.corner_before_end else CORNER_MIDDLE} {k.kind}" for k in sheet.connectors]
+            f"{CORNER_BEFORE_END if k.corner_before_end else CORNER_MIDDLE} {k.kind}{' ' + CROSS_WORD if k.cross else ''}"
+            for k in sheet.connectors]
 
 
 def _read_connector(sheet, rest):
     words = rest.split()
-    if len(words) != 6:
+    if len(words) not in (6, 7) or words[6:] not in ([], [CROSS_WORD]):
         raise ValueError(rest)
     a, b = parse_range(words[0]), parse_range(words[1])
     if a is None or b is None or words[2] not in DIRECTIONS or words[3] not in (FROM_EDGE, FROM_CENTER) \
             or words[4] not in (CORNER_BEFORE_END, CORNER_MIDDLE) or words[5] not in LINE_KINDS:
         raise ValueError(rest)
     sheet.connectors.append(Connector(a[0], a[1], b[0], b[1], words[2], words[3] == FROM_CENTER,
-                                      words[4] == CORNER_BEFORE_END, words[5], a[2], a[3], b[2], b[3]))
+                                      words[4] == CORNER_BEFORE_END, words[5], a[2], a[3], b[2], b[3], len(words) == 7))
+
+
+def _write_diagonals(sheet):
+    """斜線を、×（同じ範囲に両方の向き）・右下がり・右上がりの順に、1行ずつにまとめる。"""
+    ways = {}
+    for d in sheet.diagonals:
+        ways.setdefault(d[:4], set()).add(d[4])
+    lines = []
+    for word, want in ((CROSS_WORD, set(DIAG_DIRS)), (DIAG_DOWN, {DIAG_DOWN}), (DIAG_UP, {DIAG_UP})):
+        ranges = [range_address(*box) for box, w in ways.items() if w == want]
+        if ranges:
+            lines.append(f"{word} " + " ".join(ranges))
+    return lines
+
+
+def _read_diagonals(sheet, rest):
+    words = rest.split()
+    ways = {CROSS_WORD: DIAG_DIRS, DIAG_DOWN: (DIAG_DOWN,), DIAG_UP: (DIAG_UP,)}.get(words[0] if words else None)
+    boxes = [parse_range(word) for word in words[1:]]
+    if ways is None or not boxes or None in boxes:
+        raise ValueError(rest)
+    sheet.diagonals += [b + (w,) for b in boxes for w in ways if b + (w,) not in sheet.diagonals]
 
 
 # シートの行の (タグ, 書き方〔タグの後ろの字の並び。書かないときは空〕, 読み方〔タグの後ろの字を sheet に入れる。読めなければ
@@ -425,6 +454,7 @@ _LINES = (
     ("[HLINE]", _write_hlines, _read_hline),
     ("[VLINE]", _write_vlines, _read_vline),
     ("[CONNECT]", _write_connectors, _read_connector),
+    ("[DIAGONAL]", _write_diagonals, _read_diagonals),
 )
 
 # 取り込む前に知らせる、表の形の変わった所（知らせる順）：(比べる Sheet の項目, 「シート「…」」の後ろに続ける文)。表題・
@@ -436,6 +466,7 @@ _CHANGES = (
     (("title_rows", "title_cols"), "の、繰り返す見出しの行・列が変わりました。"),
     (("wrap",), "の字を折り返すセルが変わりました。"),
     (("connectors",), "の線（コネクタ）が変わりました。"),
+    (("diagonals",), "の斜線（×）が変わりました。"),
 )
 
 
@@ -472,9 +503,9 @@ def _fit(sheet):
     """表の行が、列・行の数より外を指しているときは、列・行を足す（上限まで）。上限の外のものは捨てる。"""
     rows, cols = sheet.rows, sheet.cols
     need_r = max([r + 1 for r, _ in sheet.cells] + [r for r, _ in sheet.hlines] + [r + 1 for r, _ in sheet.vlines]
-                 + [max(k.r1b, k.r2b) + 1 for k in sheet.connectors] + [rows])
+                 + [max(k.r1b, k.r2b) + 1 for k in sheet.connectors] + [d[2] + 1 for d in sheet.diagonals] + [rows])
     need_c = max([c + 1 for _, c in sheet.cells] + [c + 1 for _, c in sheet.hlines] + [c for _, c in sheet.vlines]
-                 + [max(k.c1b, k.c2b) + 1 for k in sheet.connectors] + [cols])
+                 + [max(k.c1b, k.c2b) + 1 for k in sheet.connectors] + [d[3] + 1 for d in sheet.diagonals] + [cols])
     if need_r > rows:
         sheet.row_heights += [sheet.row_heights[-1]] * (min(need_r, MAX_ROWS) - rows)
     if need_c > cols:
@@ -485,6 +516,7 @@ def _fit(sheet):
     sheet.vlines = {k: v for k, v in sheet.vlines.items() if k[0] < sheet.rows and k[1] <= sheet.cols}
     sheet.connectors = [k for k in sheet.connectors
                         if max(k.r1b, k.r2b) < sheet.rows and max(k.c1b, k.c2b) < sheet.cols]
+    sheet.diagonals = [d for d in sheet.diagonals if d[2] < sheet.rows and d[3] < sheet.cols]
 
 
 def parse_book(lines):

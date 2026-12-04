@@ -729,3 +729,126 @@ def test_filter_values_split_multi_line_cells(cfg):
     filtering.apply(sh)
     assert sh.hidden == {1, 2, 3}
 
+
+
+# ---------- 斜線と×（家系図で亡くなった人の箱。2026-12-05 班長指示） ----------
+
+def test_diagonals_toggle_move_and_clear():
+    """斜線は範囲と向きで持ち、範囲の全体の対角に引く（×は両方の向き）。同じ向きの斜線が範囲にかかっていれば消す。
+    行・列の挿入・削除で動き、［枠なし］で消える。"""
+    from va_table.book import DIAG_DIRS, DIAG_DOWN, DIAG_UP, overlaps
+    s = Sheet()
+    assert s.toggle_diagonals([(1, 1, 2, 3), (5, 5, 5, 5)], DIAG_DIRS)
+    assert s.diagonals == [(1, 1, 2, 3, DIAG_DOWN), (1, 1, 2, 3, DIAG_UP), (5, 5, 5, 5, DIAG_DOWN), (5, 5, 5, 5, DIAG_UP)]
+    assert s.has_content() and s.used_size() == (6, 6)
+    x0, y0, x1, y1 = s.range_box(1, 1, 2, 3)
+    assert s.diagonal_path((1, 1, 2, 3, DIAG_DOWN)) == [(x0, y0), (x1, y1)]
+    assert s.diagonal_path((1, 1, 2, 3, DIAG_UP)) == [(x0, y1), (x1, y0)]
+    assert not s.toggle_diagonals([(2, 2, 2, 2)], DIAG_DIRS)          # 箱の中の1つのセルを選んでも消える
+    assert s.diagonals == [(5, 5, 5, 5, DIAG_DOWN), (5, 5, 5, 5, DIAG_UP)]
+    assert not s.toggle_diagonals([(5, 5, 5, 5)], (DIAG_UP,))          # 向きごとに消せる
+    assert s.diagonals == [(5, 5, 5, 5, DIAG_DOWN)]
+    assert s.toggle_diagonals([(5, 5, 5, 5)], DIAG_DIRS)               # 片方だけなら、×で両方そろえる
+    assert s.diagonals == [(5, 5, 5, 5, DIAG_DOWN), (5, 5, 5, 5, DIAG_UP)]
+    s.diagonals = [(5, 5, 5, 5, DIAG_UP)]
+    s.toggle_diagonals([(1, 1, 2, 3)], (DIAG_DOWN,))
+    s.insert_rows(0, 2)
+    s.insert_cols(2, 1)
+    assert s.diagonals == [(7, 6, 7, 6, DIAG_UP), (3, 1, 4, 4, DIAG_DOWN)]
+    s.delete_rows(3, 1)
+    assert s.diagonals == [(6, 6, 6, 6, DIAG_UP), (3, 1, 3, 4, DIAG_DOWN)]
+    s.delete_cols(6, 1)
+    assert s.diagonals == [(3, 1, 3, 4, DIAG_DOWN)]
+    s.set_borders(3, 4, 3, 4, BORDER_OUTSIDE)
+    s.set_borders(0, 0, 0, 0, BORDER_NONE)               # かからない範囲の［枠なし］では消えない
+    assert s.diagonals
+    s.set_borders(3, 3, 3, 4, BORDER_NONE)               # Excel の［枠なし］と同じく、斜線も消す
+    assert not s.diagonals and not s.vlines
+    assert overlaps((0, 0, 1, 1), (1, 1, 3, 3)) and not overlaps((0, 0, 1, 1), (2, 0, 2, 1))
+
+
+def test_diagonals_in_vatb_pdf_and_review(cfg, tmp_path):
+    """斜線は構文ファイルの [DIAGONAL] で、AI に渡し、取り込む前に変わったことを知らせる。PDF には対角の線を描く。"""
+    import pdfplumber
+    from va_table.book import DIAG_DOWN, DIAG_UP
+    s = Session(cfg)
+    sh = s.book.sheets[0]
+    sh.set_text(1, 1, "架空太郎")
+    sh.diagonals = [(1, 1, 1, 1, DIAG_DOWN), (1, 1, 1, 1, DIAG_UP), (3, 2, 4, 3, DIAG_DOWN), (3, 2, 4, 3, DIAG_UP),
+                    (6, 1, 6, 1, DIAG_DOWN), (7, 1, 7, 1, DIAG_UP)]
+    text = s.vatb_text(1)
+    lines = ["[DIAGONAL] × B2 C4:D5", "[DIAGONAL] 右下がり B7", "[DIAGONAL] 右上がり B8"]
+    assert "\n".join(lines) in text
+    back = vatb.parse_text(text)
+    assert not back.unknown and sorted(back.book.sheets[0].diagonals) == sorted(sh.diagonals)
+    assert vatb.parse_text(text.replace(lines[0], "[DIAGONAL] × B2 変")).unknown == ["[DIAGONAL] × B2 変"]
+    assert vatb.parse_text(text.replace(lines[0], "[DIAGONAL] 斜め B2")).unknown == ["[DIAGONAL] 斜め B2"]
+    far = vatb.parse_text(text.replace(lines[0], "[DIAGONAL] 右下がり B70")).book.sheets[0]
+    assert far.rows == 70 and (69, 1, 69, 1, DIAG_DOWN) in far.diagonals
+    edited = vatb.parse_text(text.replace(lines[0], "[DIAGONAL] × B2"))
+    r = vatb.review(edited, back.doc_id, 1, s.book, s.dictionary)
+    assert "シート「シート1」の斜線（×）が変わりました。" in r.structure
+    pdf = tmp_path / "斜線.pdf"
+    s.save(pdf)
+    with pdfplumber.open(pdf) as p:
+        page = p.pages[0]
+        slanted = [ln for ln in page.lines + page.curves
+                   if abs(ln["x0"] - ln["x1"]) > 1 and abs(ln["top"] - ln["bottom"]) > 1]
+    assert len(slanted) == 6
+    s2 = Session(cfg)
+    assert s2.open_vatb(s.vatb_path, pdf).recovery.exact and sorted(s2.book.sheets[0].diagonals) == sorted(sh.diagonals)
+
+
+def test_diagonals_below_header_block_filter(cfg):
+    """見出しの行より下に斜線があれば、行を動かすと斜線がずれるので、フィルタ・並べ替えをしない（コネクタと同じ）。"""
+    from va_table import filtering
+    from va_table.book import DIAG_DOWN
+    s, sh = _list_session(cfg)
+    a = filtering.area(sh)
+    sh.diagonals = [(0, 0, 0, 0, DIAG_DOWN)]
+    assert not filtering.blocking_lines(sh, a)
+    sh.diagonals = [(2, 0, 2, 0, DIAG_DOWN)]
+    assert filtering.blocking_lines(sh, a)
+    sh.filters = {0: {"架空花子"}}
+    filtering.apply(sh)
+    assert not sh.filters and not sh.hidden
+
+
+# ---------- コネクタの中央の×（家系図で離婚した夫婦の線の印。2026-12-05 班長指示） ----------
+
+def test_connector_cross_middle_vatb_and_pdf(cfg, tmp_path):
+    """［×を付ける］の×は、線の長さの半分の所に付く（曲がる線でも）。構文ファイルでは [CONNECT] の最後の「×」。PDF には
+    細線の2本の斜めの線を描き、開き直しても残る。"""
+    import pdfplumber
+    from va_table.book import CROSS_MARK_MM, path_middle
+    assert path_middle([(0, 0), (10, 0)]) == (5, 0)
+    assert path_middle([(0, 0), (0, 4), (6, 4), (6, 8)]) == (3, 4)
+    s = Session(cfg)
+    sh = s.book.sheets[0]
+    sh.set_text(1, 1, "架空太郎")
+    sh.set_text(1, 3, "架空花子")
+    k = Connector(1, 1, 1, 3, RIGHT, False, True, "二重線", cross=True)
+    sh.connectors.append(k)
+    (x1, y1), (x2, y2) = sh.connector_path(k)
+    a = CROSS_MARK_MM / 2
+    mx, my = (x1 + x2) / 2, y1
+    assert sh.connector_cross(k) == [[(mx - a, my - a), (mx + a, my + a)], [(mx - a, my + a), (mx + a, my - a)]]
+    text = s.vatb_text(1)
+    line = "[CONNECT] B2 D2 右へ 外周から 手前で曲げる 二重線 ×"
+    assert line in text
+    back = vatb.parse_text(text)
+    assert not back.unknown and back.book.sheets[0].connectors == [k]
+    assert vatb.parse_text(text.replace(line, line[:-2])).book.sheets[0].connectors[0].cross is False
+    assert vatb.parse_text(text.replace(line, line + " ×")).unknown == [line + " ×"]
+    assert vatb.parse_text(text.replace(line, line[:-1] + "○")).unknown == [line[:-1] + "○"]
+    edited = vatb.parse_text(text.replace(line, line[:-2]))
+    assert "線" in "".join(vatb.review(edited, back.doc_id, 1, s.book, s.dictionary).structure)
+    pdf = tmp_path / "離婚.pdf"
+    s.save(pdf)
+    with pdfplumber.open(pdf) as p:
+        page = p.pages[0]
+        slanted = [ln for ln in page.lines + page.curves
+                   if abs(ln["x0"] - ln["x1"]) > 1 and abs(ln["top"] - ln["bottom"]) > 1]
+    assert len(slanted) == 2
+    s2 = Session(cfg)
+    assert s2.open_vatb(s.vatb_path, pdf).recovery.exact and s2.book.sheets[0].connectors == [k]

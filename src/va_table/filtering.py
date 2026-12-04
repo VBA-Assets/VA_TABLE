@@ -52,9 +52,11 @@ def area(sheet):
     return Area(head, cols, range(head + 1, end)) if end > head + 1 else None
 
 
-def blocking_connectors(sheet, a):
-    """見出しの行より下にかかる線があるか（行を隠したり入れ替えたりすると、線の位置がずれるので、フィルタ・並べ替えをしない）。"""
-    return any(max(k.r1, k.r2, k.r1b, k.r2b) > a.head for k in sheet.connectors)
+def blocking_lines(sheet, a):
+    """見出しの行より下にかかる線（コネクタ）か斜線があるか（行を隠したり入れ替えたりすると、線や斜線の位置がずれるので、
+    フィルタ・並べ替えをしない）。"""
+    return (any(max(k.r1, k.r2, k.r1b, k.r2b) > a.head for k in sheet.connectors)
+            or any(d[2] > a.head for d in sheet.diagonals))
 
 
 def shown(text):
@@ -108,7 +110,7 @@ def values(sheet, a, col, real):
 def apply(sheet):
     """sheet.filters（列 → 出す値の集合）から、隠す行（sheet.hidden）を決める。範囲がなくなっていれば、フィルタをやめる。"""
     a = area(sheet)
-    if a is None or blocking_connectors(sheet, a):
+    if a is None or blocking_lines(sheet, a):
         sheet.filters, sheet.hidden = {}, set()
         return
     sheet.filters = {c: v for c, v in sheet.filters.items() if c in a.cols}
@@ -125,7 +127,7 @@ def drop_unreachable(sheet):
     if not sheet.filters and not sheet.hidden:
         return False
     a = area(sheet)
-    if a is not None and sheet.filters and set(sheet.filters) <= set(a.cols) and not blocking_connectors(sheet, a):
+    if a is not None and sheet.filters and set(sheet.filters) <= set(a.cols) and not blocking_lines(sheet, a):
         return False
     clear(sheet)
     return True

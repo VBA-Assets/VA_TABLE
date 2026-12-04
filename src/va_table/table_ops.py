@@ -7,8 +7,8 @@ import re
 from tkinter import TclError, messagebox
 
 from . import APP_NAME, filtering, marks
-from .book import (BORDER_COMMAND, BORDER_NONE, MAX_SIZE_MM, MIN_SIZE_MM, Connector, Sheet, check_connector, col_name,
-                   range_address, validate_name)
+from .book import (BORDER_COMMAND, BORDER_NONE, MAX_SIZE_MM, MIN_SIZE_MM, Connector, Sheet, check_connector,
+                   col_name, range_address, validate_name)
 from .dialogs import AreaDialog, FilterDialog, NameDialog
 from .fields import format_number, parse_number
 from .layout import page_plan
@@ -377,9 +377,9 @@ class TableMixin:
         a = filtering.area(s)
         if a is None or col not in a.cols:
             return
-        if filtering.blocking_connectors(s, a):
-            messagebox.showinfo(APP_NAME, "見出しの行より下に線（コネクタ）があるため、並べ替えとフィルタはできません"
-                                "（行を動かすと、線の位置がずれるため）。", parent=self)
+        if filtering.blocking_lines(s, a):
+            messagebox.showinfo(APP_NAME, "見出しの行より下に線（コネクタ）か斜線があるため、並べ替えとフィルタはできません"
+                                "（行を動かすと、線や斜線の位置がずれるため）。", parent=self)
             return
         real = lambda text: self.session.dictionary.restore(text)[0]
         values = filtering.values(s, a, col, real)
@@ -579,19 +579,23 @@ class TableMixin:
     def on_border(self, command):
         """［罫線］のメニューの項目（book.BORDER_COMMANDS の名前。「下罫線」など）で、罫線を引く・消す。線の種類は項目で決まる
         （Excel と同じ。コネクタの［線の種類］は使わない。2026-11-28 班長指示）。Ctrl で離れた範囲を足していれば、範囲ごとに
-        引く（外枠なら、範囲ごとの外枠。Excel と同じ）。"""
+        引く（外枠なら、範囲ごとの外枠。Excel と同じ）。［枠なし］は斜線も消す（Excel の［枠なし］が斜線も消すのと同じ）。
+        斜線の項目（引き方が斜線の向きの組）は on_diagonal に渡す。"""
         self.grid.commit_edit()
         _, _, mode, kind, _ = BORDER_COMMAND[command]
+        if isinstance(mode, tuple):
+            self.on_diagonal(command, mode)
+            return
         s = self.current_sheet
-        before = (dict(s.hlines), dict(s.vlines))
+        before = (dict(s.hlines), dict(s.vlines), list(s.diagonals))
         trial = Sheet(col_widths=list(s.col_widths), row_heights=list(s.row_heights), hlines=dict(s.hlines),
-                      vlines=dict(s.vlines))
+                      vlines=dict(s.vlines), diagonals=list(s.diagonals))
         for r1, c1, r2, c2 in self.grid.ranges():
             trial.set_borders(r1, c1, r2, c2, mode, kind)
-        if (trial.hlines, trial.vlines) == before:
+        if (trial.hlines, trial.vlines, trial.diagonals) == before:
             return
         self.begin_change()
-        s.hlines, s.vlines = trial.hlines, trial.vlines
+        s.hlines, s.vlines, s.diagonals = trial.hlines, trial.vlines, trial.diagonals
         self.changed(f"{command}を引きました。" if mode != BORDER_NONE else "罫線を消しました。")
 
     def on_text_wrap(self):
@@ -638,12 +642,26 @@ class TableMixin:
             messagebox.showinfo(APP_NAME, why, parent=self)
             return
         k = Connector(start[0], start[1], end[0], end[1], direction, bool(self.from_center_var.get()),
-                      bool(self.corner_var.get()), self.line_kind.get(), start[2], start[3], end[2], end[3])
+                      bool(self.corner_var.get()), self.line_kind.get(), start[2], start[3], end[2], end[3],
+                      bool(self.cross_var.get()))
         s = self.current_sheet
         self.begin_change()
         s.connectors.append(k)
+        self.cross_var.set(False)       # ［×を付ける］は、引いた線だけに効かせ、毎回外す（2026-12-05 班長指示）
         g.sel.select_connector(len(s.connectors) - 1)
         self.changed(f"{range_address(*start)} から {range_address(*end)} へ線を引きました（Delete で削除できます）。")
+
+    def on_diagonal(self, command, ways):
+        """［罫線］のメニューの［右下がり斜線］［右上がり斜線］：選んだ範囲（Ctrl で足した範囲も、範囲ごと）の全体の
+        対角に斜線を引く（家系図で亡くなった人の箱。2026-12-05 班長指示）。選んだ範囲にその斜線があれば、引かずに消す
+        （同じ項目で消せるように。Sheet.toggle_diagonals）。"""
+        self.grid.commit_edit()
+        if self._filtered_refuse("斜線を引くことは"):
+            return
+        s = self.current_sheet
+        self.begin_change()
+        drawn = s.toggle_diagonals(self.grid.ranges(), ways)
+        self.changed(f"［{command}］を引きました（もう一度選ぶと消せます）。" if drawn else f"［{command}］を消しました。")
 
     # ======================================================================
     # コピー・切り取り・貼り付け（タブ区切りの字。Excel のセルのコピーと同じ形）

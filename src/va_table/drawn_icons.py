@@ -1,4 +1,4 @@
-"""VA Table で足したボタン・メニューのアイコン（罫線・線の種類・コネクタ）を、Pillow で線を描いて作る。
+"""VA Table で足したボタン・メニューのアイコン（罫線・線の種類・コネクタ・斜線）を、Pillow で線を描いて作る。
 
 ・VA Document から写したアイコン（icons\\png。Fluent UI System Icons）には、罫線などの絵がないので、ここで描く
   （2026-11-28 班長指示。罫線のメニューは、Excel の［罫線］のメニューと同じ絵柄にする）。
@@ -31,7 +31,9 @@ BORDER_SHAPES = {
 LINE_SHAPES = ("line_thin", "line_dotted", "line_thick", "line_double")
 # コネクタのボタン（カギ線と、始点のセル）
 CONNECT_SHAPES = ("connect_right", "connect_down")
-NAMES = set(BORDER_SHAPES) | set(LINE_SHAPES) | set(CONNECT_SHAPES)
+# ［罫線］のメニューの斜線：(右下がりを描くか, 右上がりを描くか)（2026-12-05）
+DIAGONAL_SHAPES = {"diag_down": (True, False), "diag_up": (False, True)}
+NAMES = set(BORDER_SHAPES) | set(LINE_SHAPES) | set(CONNECT_SHAPES) | set(DIAGONAL_SHAPES)
 
 
 def _px(v, k):
@@ -133,8 +135,29 @@ def _connect(name, size, disabled):
     return im
 
 
+def _diagonal(name, size, disabled):
+    """斜線のアイコン：罫線のアイコンと同じ、点線の枠（線のない辺）の中に、斜線を濃く描く。"""
+    downs, ups = DIAGONAL_SHAPES[name]
+    k = size / 16
+    im = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    dark = theme.DISABLED_TEXT if disabled else theme.TEXT
+    faint = FAINT_DISABLED if disabled else FAINT
+    w = max(1, _px(1, k))
+    lo, hi = _px(2, k), _px(13, k)
+    for x0, y0, x1, y1 in ((lo, lo, hi, lo), (lo, hi, hi, hi), (lo, lo, lo, hi), (hi, lo, hi, hi)):
+        _dotted(d, x0, y0, x1, y1, faint, w)
+    if downs:
+        d.line([(lo, lo), (hi, hi)], fill=dark, width=w)
+    if ups:
+        d.line([(lo, hi), (hi, lo)], fill=dark, width=w)
+    return im
+
+
 def image(name, size, disabled=False):
     """アイコンの Pillow の画像（線の種類の見本は、幅が高さの2倍）。名前がなければ None。"""
+    if name in DIAGONAL_SHAPES:
+        return _diagonal(name, size, disabled)
     if name in BORDER_SHAPES:
         return _border(name, size, disabled)
     if name in LINE_SHAPES:

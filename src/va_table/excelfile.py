@@ -1,6 +1,6 @@
 """Excel のファイル（.xlsx・.xlsm）を読み、VA Table の表にする（［開く］。2026-11-29 班長指示。家系図の線〔図形〕は取り込まない）。
 
-取り込むもの：セルの字（値を表示形式どおりの字にする。excelformat.py）、列の幅・行の高さ、罫線、中央・右の配置、インデント、
+取り込むもの：セルの字（値を表示形式どおりの字にする。excelformat.py）、列の幅・行の高さ、罫線（斜線も）、中央・右の配置、インデント、
 太字、文字列の折り返し、字の大きさ（シートで1つ。いちばん多い大きさ）、ヘッダー・フッター、用紙の向き、シート。
 
 方針（VA Document の Word の取り込みと同じ考え方）：
@@ -28,8 +28,8 @@ import openpyxl
 from openpyxl.utils import column_index_from_string
 
 from . import marks
-from .book import (DEFAULT_COLS, DEFAULT_ROWS, DOTTED, DOUBLE, MAX_COLS, MAX_FONT_SIZE, MAX_ROWS, MAX_SIZE_MM,
-                   MIN_FONT_SIZE, MIN_SIZE_MM, THICK, THIN, Book, Sheet, address)
+from .book import (DEFAULT_COLS, DEFAULT_ROWS, DIAG_DOWN, DIAG_UP, DOTTED, DOUBLE, MAX_COLS, MAX_FONT_SIZE, MAX_ROWS,
+                   MAX_SIZE_MM, MIN_FONT_SIZE, MIN_SIZE_MM, THICK, THIN, Book, Sheet, address)
 from .excelformat import JA_FORMATS, display
 from .tablefile import TableFileError
 
@@ -86,8 +86,6 @@ class Report:
         if n["area"]:
             out.append("ヘッダー・フッターのページ番号・日付・ファイルの名前などは取り込んでいません（ページ番号は、"
                        "レイアウトの「ページ番号」で決めます）。")
-        if n["diagonal"]:
-            out.append(f"斜線の罫線（{n['diagonal']} セル）は取り込んでいません。")
         if n["fill"]:
             out.append("塗りつぶしと字の色は取り込んでいません。")
         return out
@@ -180,6 +178,15 @@ def _sides(cell):
             yield side, kind
 
 
+def _diagonal(cell):
+    """セルの斜線の罫線の向き（DIAG_DOWN・DIAG_UP の組。両方なら×）。なければ空。線の種類は取り込まない（VA Table の斜線は
+    細線だけ）。"""
+    border = cell.border
+    if border.diagonal is None or not BORDER_KINDS.get(border.diagonal.style):
+        return ()
+    return tuple(w for w, on in ((DIAG_DOWN, border.diagonalDown), (DIAG_UP, border.diagonalUp)) if on)
+
+
 def _read_sheet(ws, formula_ws, epoch, m, report, name):
     """1枚のシートを読む。字も罫線もなければ None。"""
     hidden_rows, hidden_cols = _hidden(ws)
@@ -194,7 +201,7 @@ def _read_sheet(ws, formula_ws, epoch, m, report, name):
             if has_value:
                 report.counts["hidden_cell"] += 1
             continue
-        if has_value or next(_sides(cell), None):
+        if has_value or next(_sides(cell), None) or _diagonal(cell):
             cells[(r, c)] = cell
             last_row, last_col = max(last_row, r), max(last_col, c)
     if not cells:
@@ -221,9 +228,18 @@ def _read_sheet(ws, formula_ws, epoch, m, report, name):
     for (r, c), cell in sorted(cells.items()):
         row, col = new_row(r), new_col(c)
         area = merged.get((r, c))
-        _read_borders(sheet, cell, row, col, area, r, c, report)
+        _read_borders(sheet, cell, row, col, area, r, c)
         if area is not None and (r, c) != (area.min_row, area.min_col):
             continue
+        # 斜線（両方なら×）：結合したセルなら、結合した範囲の全体に引く（範囲の端が非表示の行・列なら、その手前まで）
+        ways = _diagonal(cell)
+        if ways:
+            box = (row, col, row, col)
+            if area is not None:
+                last_r, last_c = area.max_row, area.max_col
+                box = (row, col, min(sheet.rows - 1, max(row, new_row(last_r) - (last_r in hidden_rows))),
+                       min(sheet.cols - 1, max(col, new_col(last_c) - (last_c in hidden_cols))))
+            sheet.diagonals += [box + (w,) for w in ways]
         text = _read_text(cell, formula_ws._cells.get((r, c)), epoch, report, f"{name} {address(row, col)}")
         if not text:
             continue
@@ -272,7 +288,7 @@ def _read_sizes(ws, sheet, m, rows, cols, hidden_rows, hidden_cols):
     sheet.row_heights = heights
 
 
-def _read_borders(sheet, cell, row, col, area, r, c, report):
+def _read_borders(sheet, cell, row, col, area, r, c):
     for side, kind in _sides(cell):
         if area is not None:            # 結合した範囲の内側の線は引かない
             if (side == "top" and r > area.min_row) or (side == "bottom" and r < area.max_row) \
@@ -282,9 +298,6 @@ def _read_borders(sheet, cell, row, col, area, r, c, report):
         key = (row + (side == "bottom"), col + (side == "right"))
         if _RANK[kind] > _RANK.get(lines.get(key), 0):
             lines[key] = kind
-    border = cell.border
-    if border.diagonal is not None and border.diagonal.style and (border.diagonalUp or border.diagonalDown):
-        report.counts["diagonal"] += 1
 
 
 def _read_text(cell, formula, epoch, report, where):

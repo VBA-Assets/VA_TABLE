@@ -435,7 +435,7 @@ def test_ribbon_border_menu_and_connector_group(app):
     m = app.border_menu
     labels = [m.entrycget(i, "label") if m.type(i) == "command" else "-" for i in range(m.index("end") + 1)]
     assert labels == ["下罫線(O)", "上罫線(P)", "左罫線(L)", "右罫線(R)", "-", "枠なし(N)", "格子(A)", "外枠(S)",
-                      "太い外枠(T)", "-", "下二重罫線(B)", "下太罫線(H)"]
+                      "太い外枠(T)", "-", "下二重罫線(B)", "下太罫線(H)", "-", "右下がり斜線(D)", "右上がり斜線(U)"]
     assert all(m.entrycget(i, "image") for i in range(m.index("end") + 1) if m.type(i) == "command")
     assert [c[0] for c in BORDER_COMMANDS if c] == [x.split("(")[0] for x in labels if x != "-"]
     groups = [g.title for g in app.ribbon.groups]
@@ -677,7 +677,7 @@ def test_page_boxes_and_preview(app):
 
 
 def test_current_row_in_table_and_preview(app, monkeypatch):
-    """カーソルのある行の地を、表では表の幅いっぱいに、プレビューではその行を置いたページの帯に、薄い灰色にする（VA Document の
+    """カーソルのある行の地を、表では表の幅いっぱいに、プレビューではその行を置いたページの本文の幅の帯に、薄い灰色にする（VA Document の
     現在行と同じ色。2026-12-02 班長指示）。白紙のシートでは付けない。プレビューの帯が見えていなければ、見える所へ送る。"""
     from va_table import theme
     g, sh = app.grid, app.current_sheet
@@ -711,6 +711,9 @@ def test_current_row_in_table_and_preview(app, monkeypatch):
     bx, by = app.canvas.coords(band)
     lay = lays[k]
     assert abs(by - (y0 + lay.cell_rect(150, 0)[1] * zoom)) <= 1 and x0 <= bx < x0 + w
+    # 帯の幅は、表の幅ではなく本文の幅（左右の余白の間。表の現在行が行の全体に付くのと合わせる）
+    assert abs(bx - (x0 + lay.margins[2] * zoom)) <= 1
+    assert abs(app._current_row_images[0].width() - (lay.page_w - lay.margins[2] - lay.margins[3]) * zoom) <= 2
     view_top = app.canvas.canvasy(0)          # 帯のところまで送った
     assert 0 < view_top <= by < view_top + 800
     image = app._current_row_images[0]
@@ -1107,3 +1110,59 @@ def test_ribbon_number_boxes_are_right_aligned(app):
                 app.zoom_box):
         assert str(box.cget("justify")) == "right"
 
+
+
+def test_border_menu_diagonals(app, monkeypatch):
+    """［罫線］の［右下がり斜線］［右上がり斜線］：選んだ範囲（Ctrl で足した範囲も、範囲ごと）の全体の対角に引き、もう一度
+    選ぶと消す。両方を引けば×になる（［×］の項目は置かない）。［枠なし］でも消え、Ctrl+Z で戻せる。フィルタで行を隠して
+    いる間は断る（2026-12-05 班長指示）。"""
+    from va_table.book import DIAG_DOWN, DIAG_UP
+    g, s = app.grid, app.current_sheet
+    s.diagonals.clear()
+    g.select_range(1, 1, 2, 2)
+    g.add_range(5, 4, 5, 4)
+    app.on_border("右下がり斜線")
+    assert "［右下がり斜線］を引きました" in app.status.cget("text") and g.body.find_withtag("line")
+    app.on_border("右上がり斜線")
+    assert s.diagonals == [(1, 1, 2, 2, DIAG_DOWN), (5, 4, 5, 4, DIAG_DOWN), (1, 1, 2, 2, DIAG_UP), (5, 4, 5, 4, DIAG_UP)]
+    g.select(2, 2)
+    app.on_border("右上がり斜線")       # 箱の中のセルを選んで選ぶと、その箱のその向きの斜線を消す
+    assert s.diagonals == [(1, 1, 2, 2, DIAG_DOWN), (5, 4, 5, 4, DIAG_DOWN), (5, 4, 5, 4, DIAG_UP)]
+    assert "［右上がり斜線］を消しました" in app.status.cget("text")
+    app.on_undo()
+    s = app.current_sheet
+    assert len(s.diagonals) == 4
+    g.select_range(5, 3, 8, 4)
+    app.on_border("枠なし")
+    assert s.diagonals == [(1, 1, 2, 2, DIAG_DOWN), (1, 1, 2, 2, DIAG_UP)]
+    s.hidden = {9}
+    shown = []
+    monkeypatch.setattr(messagebox, "showinfo", lambda *a, **k: shown.append(a[1]))
+    g.select(8, 8)
+    app.on_border("右下がり斜線")
+    assert shown and "斜線を引くことは" in shown[0] and not any(d[:4] == (8, 8, 8, 8) for d in s.diagonals)
+    s.hidden = set()
+    s.diagonals.clear()
+    app.grid.redraw()
+
+
+def test_connector_cross_check(app):
+    """「コネクタ」の［×を付ける］（チェック）：入れて［右へ引く］［下へ引く］で引くと、線の中央に×が付く。引いたら、チェックを
+    外す（2026-12-05 班長指示）。"""
+    g = app.grid
+    s = app.current_sheet
+    s.connectors.clear()
+    assert app.cross_var.get() is False
+    g.select(1, 1)
+    g.add_range(1, 3, 1, 3)
+    app.cross_var.set(True)
+    app.on_connect(RIGHT)
+    assert s.connectors[0].cross and "中央に×" in app.cell_info.cget("text")
+    assert len(g.body.find_withtag("line")) == 3
+    assert app.cross_var.get() is False         # 引いたら外す（次の線に×が付かないように）
+    g.select(1, 1)
+    g.add_range(4, 1, 4, 1)
+    app.on_connect(DOWN)
+    assert not s.connectors[1].cross
+    s.connectors.clear()
+    app.grid.redraw()

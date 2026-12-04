@@ -429,7 +429,7 @@ class MainWindow(RibbonMixin, PreviewMixin, HelpMixin, TableMixin, FileMixin, Ai
             k = s.connectors[g.connector]
             text = (f"線：{range_address(*k.start)} から {range_address(*k.end)} へ（{k.direction}・"
                     f"{'中央から' if k.from_center else '外周から'}・{'手前で曲げる' if k.corner_before_end else '真ん中で曲げる'}・"
-                    f"{k.kind}）。Delete で削除、［線の種類］で種類を変えられます。")
+                    f"{k.kind}{'・中央に×' if k.cross else ''}）。Delete で削除、［線の種類］で種類を変えられます。")
         else:
             label = ranges_label(g.ranges(), g.cursor)
             raw = s.text(*g.cursor).replace("\n", "↵")

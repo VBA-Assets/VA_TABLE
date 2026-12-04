@@ -136,7 +136,11 @@ class RibbonMixin:
         # コネクタ（家系図の線）：左の列に上から［線の種類］［右へ引く］［下へ引く］、右の列に［中央から］［手前で曲げる］
         # （2026-11-28 班長指示。それまでは「線を引く」の組で、線の種類は罫線と共通だった。同日、［右へ引く］［下へ引く］を
         # 右の列から［線の種類］の下に移した）。VAコネクトと同じく、始点のセルを選び、Ctrl を押しながら終点のセルを選んで、
-        # ［右へ引く］［下へ引く］を押す。どれも小さいボタンと同じ列・行に積み、上下の位置をそろえる
+        # ［右へ引く］［下へ引く］を押す。どれも小さいボタンと同じ列・行に積み、上下の位置をそろえる。
+        # 亡くなった人の箱の×と斜線は、この組ではなく、［罫線］のメニューで引く（2026-12-05 班長指示）。右の列の［手前で曲げる］の
+        # 下の［×を付ける］（チェック）は、引く線の中央に×を付けるかを決める（離婚した夫婦の線の印。同日 班長指示。はじめは、
+        # 選んだ線に×を付けるボタンにしたが、線を引くときに選べるチェックボックスに改めた）。線を引くたびに外す（同日 班長指示。
+        # table_ops.on_connect）
         g = rb.group("コネクタ")
         self.line_kind = tk.StringVar(value=THIN)
         self.line_kind_button = self._line_kind_list(g.body)
@@ -147,6 +151,8 @@ class RibbonMixin:
         g.stack(tk.Checkbutton(g.body, text="中央から", variable=self.from_center_var))
         self.corner_var = tk.BooleanVar(value=True)
         g.stack(tk.Checkbutton(g.body, text="手前で曲げる", variable=self.corner_var))
+        self.cross_var = tk.BooleanVar(value=False)
+        g.stack(tk.Checkbutton(g.body, text="×を付ける", variable=self.cross_var))
 
     def _ribbon_view(self, rb):
         """リボンの「編集と表示」。"""

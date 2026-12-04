@@ -46,6 +46,7 @@ class HelpMixin:
         cells = sum(len(x.cells) for x in book.sheets)
         lines_ = sum(len(x.hlines) + len(x.vlines) for x in book.sheets)
         connectors = sum(len(x.connectors) for x in book.sheets)
+        diagonals = sum(len(x.diagonals) for x in book.sheets)
         kinds = {}
         for e in s.dictionary.entries.values():
             kinds[e.kind] = kinds.get(e.kind, 0) + 1
@@ -53,7 +54,7 @@ class HelpMixin:
             f"文書の種類：{DOC_TYPES[s.settings.doc_type].label}・ページ番号 {PAGE_NUMBER_LABELS[s.settings.page_number]}・"
             f"向き {ORIENTATION_LABELS[s.settings.orientation]}",
             f"保存：{f'版 {s.version}' if s.version else 'まだ'}・保存していない変更 {yes(s.is_modified())}",
-            f"シート {len(book.sheets)}・字のあるセル {cells}・罫線の辺 {lines_}・線 {connectors}・字の大きさ "
+            f"シート {len(book.sheets)}・字のあるセル {cells}・罫線の辺 {lines_}・線 {connectors}・斜線 {diagonals}・字の大きさ "
             + "・".join(sorted({format_number(x.font_size) for x in book.sheets}, key=float))
             + ("pt" if all(x.font_size == DEFAULT_FONT_SIZE for x in book.sheets) else "pt（既定から変えたシートあり）"),
             "仮名化した語：" + (f"{len(s.dictionary.entries)} 語（" + "・".join(f"{k} {n}" for k, n in sorted(kinds.items()))

@@ -8,7 +8,7 @@
   送るたびの描き直しが遅い）。
 """
 from . import filtering, marks, theme
-from .book import col_name
+from .book import THIN, col_name
 from .fonts import Measure, default_fonts
 from .lines import LINE_STYLES, offset_path, segments
 from .pseudonym import TOKEN_RE
@@ -390,6 +390,12 @@ class GridDraw:
             pts = [(x * self.px_mm, y * self.px_mm) for x, y in s.connector_path(k)]
             selected = i == self.connector
             self._line_px(pts, k.kind, theme.ACCENT if selected else theme.TEXT, 2 if selected else 0)
+            if k.cross:                 # 線の中央の×（PDF と同じく細線）
+                for seg in s.connector_cross(k):
+                    self._line_px([(x * self.px_mm, y * self.px_mm) for x, y in seg], THIN,
+                                  theme.ACCENT if selected else theme.TEXT, 1 if selected else 0)
+        for d in s.diagonals:           # 斜線（PDF と同じく細線）
+            self._line_px([(x * self.px_mm, y * self.px_mm) for x, y in s.diagonal_path(d)], THIN)
         self._drawn_connector = self.connector
 
     def _range_px(self, r1, c1, r2, c2):
@@ -408,10 +414,15 @@ class GridDraw:
             b.create_rectangle(0, self.cy(r), self.cx(s.cols), self.cy(r + 1), fill=theme.CURRENT_LINE_BG, outline="",
                                tags="curline")
         ranges = self.ranges()
-        # 選んだ範囲の地（範囲を足していれば、1つのセルの範囲も塗る）
+        # 選んだ範囲の地（範囲を足していれば、1つのセルの範囲も塗る）。今のセル（字を打つと入るセル）は、Excel と同じく、
+        # 塗らずに残して示す（それまでは内側に細い枠を描いていたが、そのセルだけ罫線の色が変わって見えた。2026-12-05 班長指摘）
+        multi = len(ranges) > 1 or ranges[0][:2] != ranges[0][2:]
         for r1, c1, r2, c2 in ranges:
-            if len(ranges) > 1 or (r1, c1) != (r2, c2):
+            if multi:
                 b.create_rectangle(*self._range_px(r1, c1, r2, c2), fill=SELECT_FILL, outline="", tags="selfill")
+        if multi and self.connector is None:
+            b.create_rectangle(*self.cell_px(*self.cursor), outline="", tags="selfill",
+                               fill=theme.CURRENT_LINE_BG if s.has_content() else theme.FIELD_BG)
         b.tag_lower("selfill")
         b.tag_lower("curline")
         if self.connector is not None:
@@ -420,6 +431,3 @@ class GridDraw:
             b.create_rectangle(*self._range_px(*box), outline=theme.ACCENT, width=1, tags="sel")
         r1, c1, r2, c2 = self.selection()
         b.create_rectangle(*self._range_px(r1, c1, r2, c2), outline=theme.ACCENT, width=2, tags="sel")
-        cx0, cy0, cx1, cy1 = self.cell_px(*self.cursor)
-        if (r1, c1) != (r2, c2) or self.areas:
-            b.create_rectangle(cx0 + 1, cy0 + 1, cx1 - 1, cy1 - 1, outline=theme.ACCENT, width=1, tags="sel")

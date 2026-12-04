@@ -9,6 +9,9 @@
   縦の罫線 vlines[(r, c)] は c 列目の左の辺（c が列の数なら、最後の列の右の辺）の r 行目の分。隣り合うセルで辺を
   共有するので、片方のセルの右と、隣のセルの左が食い違うことがない。
 ・コネクタ（家系図の線）は、始点と終点のセルの範囲で持つ（VAコネクトと同じ考え方。列の幅や行の高さを変えても、セルに付いて動く）。
+・斜線（右下がり・右上がり。両方そろえば×。家系図で亡くなった人の箱に引く）は、範囲と向きで持ち、範囲の全体の対角に引く
+  （Excel の斜線の罫線は1つのセルか結合したセルに引くが、VA Table にはセルの結合がなく、箱が2つ以上のセルにまたがることが
+  あるため。2026-12-05 班長決定）。
 ・長さは mm で持つ（利用者が変えたくなる初めの値は、下の定数の1か所に集める）。行・列の番号は 0 から数える。
 """
 import copy
@@ -44,10 +47,16 @@ DIRECTIONS = (RIGHT, DOWN)
 BORDER_ALL, BORDER_OUTSIDE, BORDER_TOP, BORDER_BOTTOM, BORDER_LEFT, BORDER_RIGHT, BORDER_NONE = (
     "格子", "外枠", "上罫線", "下罫線", "左罫線", "右罫線", "枠なし")
 BORDER_MODES = (BORDER_ALL, BORDER_OUTSIDE, BORDER_TOP, BORDER_BOTTOM, BORDER_LEFT, BORDER_RIGHT, BORDER_NONE)
+# 斜線の向き（Excel の斜線の罫線と同じ2つ。両方を引いた範囲は×に見える）
+DIAG_DOWN, DIAG_UP = "右下がり", "右上がり"
+DIAG_DIRS = (DIAG_DOWN, DIAG_UP)
 
 # リボンの［罫線］のメニュー：Excel の［罫線］のメニューと同じ項目・並び・アクセスキー（2026-11-28 班長指示）。
 # (項目の名前, アクセスキー, 引き方, 線の種類, アイコン)。None は区切りの線。罫線の線の種類は項目で決まり、コネクタの
-# ［線の種類］とは別にする
+# ［線の種類］とは別にする。最後の斜線の2つは、Excel のメニューにはない VA Table だけの項目で、引き方は斜線の向きの組
+# （2026-12-05 班長指示。はじめは×だけを「コネクタ」の組のボタンにしたが、セルの罫線から選べるようにし、斜線も足した。
+# ×は、2つの斜線を引けば足りるので、項目にしない（同日 班長指示「右上がりと右下がりのコマンドがあれば、「✕」は不要」）。
+# アクセスキーは Excel のメニューで使っていない D・U）
 BORDER_COMMANDS = (
     ("下罫線", "O", BORDER_BOTTOM, THIN, "border_bottom"),
     ("上罫線", "P", BORDER_TOP, THIN, "border_top"),
@@ -61,6 +70,9 @@ BORDER_COMMANDS = (
     None,
     ("下二重罫線", "B", BORDER_BOTTOM, DOUBLE, "border_bottom_double"),
     ("下太罫線", "H", BORDER_BOTTOM, THICK, "border_bottom_thick"),
+    None,
+    ("右下がり斜線", "D", (DIAG_DOWN,), THIN, "diag_down"),
+    ("右上がり斜線", "U", (DIAG_UP,), THIN, "diag_up"),
 )
 BORDER_COMMAND = {c[0]: c for c in BORDER_COMMANDS if c}
 
@@ -129,6 +141,7 @@ class Connector:
     ・始点と終点の線の高さ（下へは横の位置）が同じなら直線、そうでなければカギ線（途中で直角に曲がる線）にする。
     ・corner_before_end が真なら、カギ線の角を終点の手前のセル（右へは終点の範囲の左上のセルの1つ左の列の左端、
       下へは1つ上の行の上端）に合わせる。偽なら、始点と終点の真ん中で曲げる。
+    ・cross が真なら、線の中央（線の長さの半分の所）に小さな×を付ける（家系図で、離婚した夫婦の線の印。2026-12-05 班長指示）。
     """
     r1: int
     c1: int
@@ -142,6 +155,7 @@ class Connector:
     c1b: int = None
     r2b: int = None
     c2b: int = None
+    cross: bool = False
 
     def __post_init__(self):
         self.r1b = self.r1 if self.r1b is None else self.r1b
@@ -176,6 +190,36 @@ class Connector:
         return True
 
 
+def _shift_diagonal(d, at, n, rows):
+    """斜線 (上, 左, 下, 右, 向き) を、行（rows が偽なら列）の挿入・削除に合わせる（コネクタと同じ）。すべて消えたら None。"""
+    r1, c1, r2, c2, way = d
+    if rows:
+        span = _shift_span(r1, r2, at, n)
+        return None if span is None else (span[0], c1, span[1], c2, way)
+    span = _shift_span(c1, c2, at, n)
+    return None if span is None else (r1, span[0], r2, span[1], way)
+
+
+CROSS_MARK_MM = 2.8              # コネクタの中央の×の幅と高さ（離婚した夫婦の線の印。2026-12-05）
+
+
+def path_middle(points):
+    """折れ線の、長さの半分の所の点。"""
+    lengths = [((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5 for (x1, y1), (x2, y2) in zip(points, points[1:])]
+    rest = sum(lengths) / 2
+    for ((x1, y1), (x2, y2)), n in zip(zip(points, points[1:]), lengths):
+        if rest <= n and n > 0:
+            f = rest / n
+            return x1 + (x2 - x1) * f, y1 + (y2 - y1) * f
+        rest -= n
+    return points[-1]
+
+
+def overlaps(a, b):
+    """2つの範囲 (上, 左, 下, 右) が、1つでも同じセルを含むか。"""
+    return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+
+
 def _shift_span(a, b, at, n):
     """行（列）の番号の範囲 a〜b を、at の前に n 行入れた（n が負なら at から -n 行消した）後の範囲にする。
     すべて消えたら None。"""
@@ -204,6 +248,9 @@ class Sheet:
     hlines: dict = field(default_factory=dict)       # (行, 列) → 線の種類（その行の上の辺）
     vlines: dict = field(default_factory=dict)       # (行, 列) → 線の種類（その列の左の辺）
     connectors: list = field(default_factory=list)
+    # 斜線 [(上の行, 左の列, 下の行, 右の列, 向き)]。範囲の全体の対角に引く。同じ範囲に両方の向きがあれば×（家系図で亡くなった
+    # 人の箱。2026-12-05 班長指示）
+    diagonals: list = field(default_factory=list)
     header: str = ""                                 # ヘッダー（上の余白に出す字。記号入り）
     # 表題：表の上に置く字（記号入り。1行。配置は文書の種類で決まる。表のセルではなく、ヘッダー・フッターと同じように
     # シートごとに決める。2026-11-29 班長指示）。title_rows（各ページに繰り返す行）とは別のもの
@@ -246,9 +293,9 @@ class Sheet:
             self.cells.pop((r, c), None)
 
     def has_content(self):
-        """表に字・罫線・コネクタのどれかがあるか（ないときは、表とプレビューに現在行の地の色を付けない。字のない白紙で
+        """表に字・罫線・コネクタ・斜線のどれかがあるか（ないときは、表とプレビューに現在行の地の色を付けない。字のない白紙で
         1行目だけが灰色に見えないように。VA Document の現在行の強調表示と同じ。2026-12-02）。"""
-        return bool(self.cells or self.hlines or self.vlines or self.connectors)
+        return bool(self.cells or self.hlines or self.vlines or self.connectors or self.diagonals)
 
     # ---------- フィルタで隠れた行 ----------
 
@@ -281,7 +328,7 @@ class Sheet:
         return x, y, x + self.col_widths[c], y + self.row_heights[r]
 
     def used_size(self):
-        """使っている範囲の (行の数, 列の数)。字・罫線・コネクタのあるいちばん下の行と右の列まで（左上の空いた行・列は、
+        """使っている範囲の (行の数, 列の数)。字・罫線・コネクタ・斜線のあるいちばん下の行と右の列まで（左上の空いた行・列は、
         余白として残す）。何もなければ (1, 1)。PDF には、この範囲を指定のページ数に分けて入れる。"""
         rows, cols = 1, 1
         for (r, c) in self.cells:
@@ -293,12 +340,14 @@ class Sheet:
         for k in self.connectors:
             rows = max(rows, k.r1b + 1, k.r2b + 1)
             cols = max(cols, k.c1b + 1, k.c2b + 1)
+        for _, _, r2, c2, _ in self.diagonals:
+            rows, cols = max(rows, r2 + 1), max(cols, c2 + 1)
         return min(rows, self.rows), min(cols, self.cols)
 
     # ---------- 罫線 ----------
 
     def set_borders(self, r1, c1, r2, c2, mode, kind=THIN):
-        """範囲（両端を含む）に罫線を引く・消す。mode は BORDER_MODES のいずれか。"""
+        """範囲（両端を含む）に罫線を引く・消す。mode は BORDER_MODES のいずれか。［枠なし］は、範囲にかかる斜線も消す。"""
         r1, r2 = sorted((r1, r2))
         c1, c2 = sorted((c1, c2))
 
@@ -314,6 +363,8 @@ class Sheet:
             else:
                 self.vlines.pop((r, c), None)
         if mode == BORDER_NONE:
+            # 斜線も消す（Excel の［枠なし］も斜線を消す。2026-12-05 にこの PC の Excel で確かめた）
+            self.diagonals = [d for d in self.diagonals if not overlaps(d, (r1, c1, r2, c2))]
             for r in range(r1, r2 + 2):
                 for c in range(c1, c2 + 1):
                     h(r, c, None)
@@ -381,11 +432,12 @@ class Sheet:
         self.vlines = {(r + n if r >= at else r, c): k for (r, c), k in self.vlines.items()}
         for k in self.connectors:
             k.shift_rows(at, n)
+        self.diagonals = [_shift_diagonal(d, at, n, True) for d in self.diagonals]
         return n
 
     def delete_rows(self, at, n=1):
         """at 行目から n 行を消す（その行の字・罫線を消す。コネクタは、始点か終点の範囲の行がすべて消えたら消し、
-        そうでなければ範囲を縮める）。行は1行は残す。"""
+        そうでなければ範囲を縮める。斜線も同じ）。行は1行は残す。"""
         n = min(n, self.rows - at, self.rows - 1)
         if n <= 0:
             return 0
@@ -399,6 +451,7 @@ class Sheet:
                        if not at <= r < at + n}
         self.vlines = {(r - n if r >= at + n else r, c): k for (r, c), k in self.vlines.items() if r not in gone}
         self.connectors = [k for k in self.connectors if k.shift_rows(at, -n)]
+        self.diagonals = [d for d in (_shift_diagonal(d, at, -n, True) for d in self.diagonals) if d]
         return n
 
     def insert_cols(self, at, n=1):
@@ -414,6 +467,7 @@ class Sheet:
         self.vlines = {(r, c + n if c > at else c): k for (r, c), k in self.vlines.items()}
         for k in self.connectors:
             k.shift_cols(at, n)
+        self.diagonals = [_shift_diagonal(d, at, n, False) for d in self.diagonals]
         return n
 
     def delete_cols(self, at, n=1):
@@ -429,6 +483,7 @@ class Sheet:
         self.vlines = {(r, c - n if c >= at + n else c): k for (r, c), k in self.vlines.items()
                        if not at <= c < at + n}
         self.connectors = [k for k in self.connectors if k.shift_cols(at, -n)]
+        self.diagonals = [d for d in (_shift_diagonal(d, at, -n, False) for d in self.diagonals) if d]
         return n
 
     # ---------- コネクタ ----------
@@ -468,6 +523,34 @@ class Sheet:
                 corner = ey - before
         return [(bx, by), (bx, corner), (ex, corner), (ex, ey)]
 
+    def connector_cross(self, k):
+        """コネクタの中央の×の2本の線 [[(x, y), (x, y)], [(x, y), (x, y)]]（mm）。中央は、線の長さの半分の所（曲がる線でも、
+        線をたどった半分の所）。×の大きさは、線の太さや種類によらず同じ（CROSS_MARK_MM）。"""
+        x, y = path_middle(self.connector_path(k))
+        a = CROSS_MARK_MM / 2
+        return [[(x - a, y - a), (x + a, y + a)], [(x - a, y + a), (x + a, y - a)]]
+
+    # ---------- 斜線と×（家系図で亡くなった人の箱。2026-12-05 班長指示） ----------
+
+    def diagonal_path(self, d):
+        """斜線 (上, 左, 下, 右, 向き) の線の両端 [(x, y), (x, y)]（mm。シートの左上から）。範囲の全体の、右下がりは左上から
+        右下、右上がりは左下から右上。"""
+        x1, y1, x2, y2 = self.range_box(*d[:4])
+        return [(x1, y1), (x2, y2)] if d[4] == DIAG_DOWN else [(x1, y2), (x2, y1)]
+
+    def toggle_diagonals(self, boxes, ways):
+        """範囲ごとに、ways の向きの斜線を引く（ways が両方の向きなら×）。選んだ範囲のどれにも、ways のどの向きにも、かかる
+        斜線がすでにあれば、引かずに、かかる ways の向きの斜線を消す（同じ項目で消せるように。箱の中の1つのセルを選んでも
+        消える）。そうでなければ、かかる ways の向きの斜線を消してから引く（右下がりだけの箱に×を選べば、×にする）。
+        引いたら True、消したら False を返す。"""
+        boxes = list(dict.fromkeys(tuple(b) for b in boxes))
+        hit = lambda d: d[4] in ways and any(overlaps(d, b) for b in boxes)
+        covered = all(any(d[4] == w and overlaps(d, b) for d in self.diagonals) for b in boxes for w in ways)
+        self.diagonals = [d for d in self.diagonals if not hit(d)]
+        if covered:
+            return False
+        self.diagonals += [b + (w,) for b in boxes for w in ways]
+        return True
 
 def check_connector(direction, start, end):
     """コネクタを引けるかを確かめ、引けなければ理由の文を返す（引けるなら None）。start・end は始点・終点の範囲

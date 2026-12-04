@@ -135,6 +135,11 @@ def _draw_borders_and_lines(c, lay, s, across, down):
     for k in s.connectors:
         points = [(lay.x(x), lay.y(y)) for x, y in s.connector_path(k)]
         _draw_line(c, lay, points, k.kind)
+        if k.cross:                     # 線の中央の×（細線）
+            for seg in s.connector_cross(k):
+                _draw_line(c, lay, [(lay.x(x), lay.y(y)) for x, y in seg], THIN)
+    for d in s.diagonals:               # 斜線は細線で、コネクタと同じく、このページの範囲で切る
+        _draw_line(c, lay, [(lay.x(x), lay.y(y)) for x, y in s.diagonal_path(d)], THIN)
     c.restoreState()
 
 

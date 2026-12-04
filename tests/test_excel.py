@@ -232,3 +232,27 @@ def test_numbers_are_not_wrapped(cfg, tmp_path):
     s = Session(cfg)
     s.open_excel(path)
     assert s.book.sheets[0].wrap == {(0, 2)}
+
+
+def test_diagonals(cfg, tmp_path):
+    """Excel の斜線は、向きごとに取り込む（両方なら×。結合したセルなら、その範囲の全体に。2026-12-05 班長指示）。"""
+    from va_table.book import DIAG_DOWN, DIAG_UP
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    thin = Side(style="thin")
+    ws["B2"] = "架空太郎"
+    ws["B2"].border = Border(diagonal=thin, diagonalUp=True, diagonalDown=True)
+    ws["D2"] = "架空花子"
+    ws.merge_cells("D2:E3")
+    for ref in ("D2", "E2", "D3", "E3"):
+        ws[ref].border = Border(diagonal=thin, diagonalUp=True, diagonalDown=True)
+    ws["B5"].border = Border(diagonal=thin, diagonalDown=True)          # 字のない、片方だけの斜線
+    ws["C7"].border = Border(diagonal=thin, diagonalUp=True, diagonalDown=True)     # 字も罫線もない×のセル
+    path = tmp_path / "d.xlsx"
+    wb.save(path)
+    s = Session(cfg)
+    r = s.open_excel(path)
+    assert s.book.sheets[0].diagonals == [(1, 1, 1, 1, DIAG_DOWN), (1, 1, 1, 1, DIAG_UP), (1, 3, 2, 4, DIAG_DOWN),
+                                          (1, 3, 2, 4, DIAG_UP), (4, 1, 4, 1, DIAG_DOWN), (6, 2, 6, 2, DIAG_DOWN),
+                                          (6, 2, 6, 2, DIAG_UP)]
+    assert not any("斜線" in m for m in r.messages)

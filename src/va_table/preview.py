@@ -149,7 +149,8 @@ class PreviewMixin:
 
     def _current_row_bands(self):
         """表のカーソルのある行を置いた所の [(ページ, 左, 上, 右, 下)]（ページの番号と、ポイント。ページの上から）。横に分けた
-        ページのそれぞれと、各ページに繰り返す見出しの行にも付ける。字・罫線・コネクタのないシートでは付けない。"""
+        ページのそれぞれと、各ページに繰り返す見出しの行にも付ける。字・罫線・コネクタのないシートでは付けない。
+        帯の幅は、本文の左の余白から右の余白まで（表の現在行が行の全体に付くのと合わせる。2026-12-02 班長指摘）。"""
         lays = getattr(self, "_preview_layouts", None)
         if not self.preview_var.get() or not lays or not self.current_sheet.has_content():
             return []
@@ -161,14 +162,16 @@ class PreviewMixin:
                 (r1, r2), (c1, c2) = part.row_range, part.col_range
                 if r1 <= r < r2 and c1 < c2:
                     s = part.sheet
-                    bands.append((place, part.x(s.col_x(c1)), part.y(s.row_y(r)), part.x(s.col_x(c2)),
-                                  part.y(s.row_y(r + 1))))
+                    band = (place, part.margins[2], part.y(s.row_y(r)), part.page_w - part.margins[3],
+                            part.y(s.row_y(r + 1)))
+                    if band not in bands:       # 横に繰り返す見出しの列の部分は、同じ帯になる
+                        bands.append(band)
         return bands
 
     def _draw_current_row(self, scroll=False):
         """表のカーソルのある行を、プレビューでも薄い灰色の地にする（表の現在行と同じ色。VA Document のプレビューの現在行と
         同じ作り：ページの画像から行の帯を切り出し、灰色を掛け合わせた画像を上に重ねる。字・蛍光ペン・仮名化した語の色は、
-        そのまま見える。2026-12-02 班長指示）。帯は表の幅（そのページに置いた列）だけとする。scroll なら、帯が1つも
+        そのまま見える。2026-12-02 班長指示）。帯は本文の幅（左右の余白の間）とする。scroll なら、帯が1つも
         見えていないときに、最初の帯が上から3分の1の高さに来るように送る（VA Document と同じ）。"""
         from PIL import Image, ImageChops
         c = self.canvas
