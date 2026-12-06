@@ -6,6 +6,7 @@ pdfwriter.py と同じ考え方）。
 ・セルの字は、PDF の中で、セルの番地の番号（MCID。行×MCID_COLS＋列）の印を付ける（突き合わせで、セルごとに確実に分ける
   ため。字の位置から推定すると、記号だけのセルが続くときに区切りを取り違えた。2026-11-29）。印は番地だけで、字は入れない。
   繰り返した見出しの字は、「ページの飾り」（Artifact）の印を付ける（突き合わせで数えないため）。
+・図（写真など）は、ページの字・罫線の下に敷く。入れる・取り出す・データのない図の枠は pdfimages.py。
 ・書体は PDF に埋め込む（fonts.py で埋め込みの許可を確かめる）。文書情報と XMP は入れない。
 ・識別子（トレーラーの /ID）の1つ目と2つ目に「VATB:<文書ID>:<版>」を入れる。
 """
@@ -23,6 +24,7 @@ from .fonts import default_fonts, register_font
 from .layout import AREA_FONT_SIZE, REPEAT_KEY, bottom_number_baseline, top_number_baseline
 from .lines import DOUBLE_GAP, LINE_STYLES, offset_path, segments
 from .book import THIN
+from .pdfimages import draw_missing, insert_images
 
 DOT_RADIUS = 0.06               # 傍点の黒丸の半径（字の大きさの倍）
 DOT_RISE = 0.92                 # 傍点の高さ（基準線から。字の大きさの倍）
@@ -58,8 +60,10 @@ def _draw_line(c, lay, points, kind):
         _polyline(c, lay.page_h, points)
 
 
-def draw_page(c, lay, fonts_names, page_no, pages, settings, highlight=False, joined=None):
+def draw_page(c, lay, fonts_names, page_no, pages, settings, highlight=False, joined=None, missing=()):
     s = lay.sheet
+    if highlight and missing:
+        draw_missing(c, lay, missing)
     regular, bold = fonts_names
     # 字は、セル・ヘッダー・フッターごとに描く（折り返さないセルの字は、出してよい範囲で切る。切った字も、PDF の字の並びには
     # 残る〔突き合わせ（recover.py）で使う〕）
@@ -159,8 +163,11 @@ def _draw_page_number(c, lay, regular, page_no, pages, settings):
                 c.drawCentredString(left + (lay.page_w - left - right) / 2, y, text)
 
 
-def pdf_bytes(layouts, settings, doc_id=None, version=None, fonts=None, highlight=False):
-    """組んだページ（PageLayout のリスト）の PDF を、メモリの中で作って返す（プレビューも、これを使う）。"""
+def pdf_bytes(layouts, settings, doc_id=None, version=None, fonts=None, highlight=False, images=None):
+    """組んだページ（PageLayout のリスト）の PDF を、メモリの中で作って返す（プレビューも、これを使う）。images は
+    {番号: images.Picture}（表に置いた図のデータ）。"""
+    images = images or {}
+    missing = {d[4] for lay in layouts for d in lay.sheet.images} - set(images)
     fonts = fonts or default_fonts()
     buf = io.BytesIO()
     first = layouts[0] if layouts else None
@@ -170,7 +177,7 @@ def pdf_bytes(layouts, settings, doc_id=None, version=None, fonts=None, highligh
     joined = {}
     for n, lay in enumerate(layouts, start=1):
         c.setPageSize((lay.page_w, lay.page_h))
-        draw_page(c, lay, names, n, len(layouts), settings, highlight, joined)
+        draw_page(c, lay, names, n, len(layouts), settings, highlight, joined, missing)
         c.showPage()
     c.save()
     writer = PdfWriter(clone_from=PdfReader(io.BytesIO(buf.getvalue())))
@@ -180,6 +187,7 @@ def pdf_bytes(layouts, settings, doc_id=None, version=None, fonts=None, highligh
     if doc_id is not None:
         first_id = f"{ID_PREFIX}:{doc_id}:{int(version):06d}".encode("ascii")
         writer._ID = ArrayObject([ByteStringObject(first_id), ByteStringObject(first_id)])
+    insert_images(writer, layouts, images)
     for page in writer.pages:
         page.compress_content_streams()
     out = io.BytesIO()

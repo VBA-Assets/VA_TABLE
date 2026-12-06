@@ -20,8 +20,12 @@ fonttools>=4.40
 # Excel のファイル（.xlsx・.xlsm）の取り込み。MIT（et_xmlfile も MIT）
 openpyxl>=3.1
 
-# ボタンのアイコン・プレビューの画像。MIT-CMU
+# ボタンのアイコン・プレビューの画像・図の取り込み。MIT-CMU
 Pillow>=10.0
+
+# エクスプローラーからのドラッグアンドドロップ（Windows・Mac 用の tkdnd を同梱。VA Document・VA FAX と同じ。
+# なくても、落とせないだけで動く）。MIT
+tkinterdnd2>=0.6
 
 # テスト
 pytest>=8.0

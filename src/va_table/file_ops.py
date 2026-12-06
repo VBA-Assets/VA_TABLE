@@ -5,17 +5,71 @@
 ・開くのは、VA Table の PDF か構文ファイル。PDF と構文ファイルを突き合わせて、仮名化した語の一覧を作り直す。
   CSV・TSV・Excel（.xlsx・.xlsm）も開ける（新しい文書として開く。tablefile.py・excelfile.py。2026-11-29 班長指示）。
 ・選んだファイルの場所は、PDF を保存したフォルダの一覧（構文ファイルから PDF を探すため）のほかは覚えない。
+・エクスプローラーから落としたファイル（2026-12-06 班長決定。VA Document と同じ tkinterdnd2）：画像のファイルなら図として
+  入れ、ほかのファイルなら［開く］と同じく開く。
 """
+import re
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
-from . import APP_NAME, config, errors, printing, tablefile, vatb
+from . import APP_NAME, config, errors, images, printing, tablefile, vatb
 from .dialogs import ChangedOutsideDialog, MissingDialog, PrintDialog
 from .pseudonym import tokens_in
 from .recover import PdfMismatch
 
 
+# 落としたときに図として入れるファイルの拡張子（［図］のファイルを選ぶ画面の「画像」と同じ）
+IMAGE_SUFFIXES = tuple(p[1:] for p in images.FILE_TYPES[0][1].split())
+# 落としたファイルの一覧（tkdnd の文字列。空白を含むパスは {} で囲まれる）
+_DROP_PATH_RE = re.compile(r"\{([^}]*)\}|(\S+)")
+
+
+def dropped_paths(data):
+    """落としたファイルのパスの一覧。Tcl の splitlist はバックスラッシュを解釈して Windows のパスを壊すので、
+    {} と空白だけで分ける（VA Document の dropped_paths と同じ）。"""
+    return [braced or bare for braced, bare in _DROP_PATH_RE.findall(data)]
+
+
 class FileMixin:
+
+    # ---------- 落とす（エクスプローラーからのドラッグアンドドロップ。2026-12-06 班長決定） ----------
+
+    def _init_file_drop(self, widgets):
+        """エクスプローラーからファイルを落とせるようにする（VA Document と同じ tkinterdnd2）。widgets は落とす先（ウィンドウの中の
+        枠・テーブル・プレビュー・シートの一覧。ウィンドウ〔tk.Tk〕そのものは、tkinterdnd2 の <<Drop>> を結び付けられない）。
+        tkinterdnd2 がない・読めないとき（ソースから使う Mac など）は、落とせないだけで、ほかは変わらない。できたら True。"""
+        try:
+            from tkinterdnd2 import DND_FILES, TkinterDnD
+            TkinterDnD._require(self)
+            for w in widgets:
+                w.drop_target_register(DND_FILES)
+                w.dnd_bind("<<Drop>>", self._on_file_drop)
+        except Exception:
+            return False
+        return True
+
+    def _on_file_drop(self, event):
+        # 落とす操作が終わってから入れる・開く（落としている間に画面を出すと、エクスプローラーが待たされる）
+        paths, widget, x, y = dropped_paths(event.data), event.widget, event.x_root, event.y_root
+        self.after(0, lambda: self.on_dropped(paths, widget, x, y))
+        return event.action
+
+    def on_dropped(self, paths, widget=None, x_root=0, y_root=0):
+        """落としたファイル。画像のファイルがあれば、最初の1つを図として入れる（テーブルに落としたら落とした所に、ほかの所に
+        落としたら選んでいる範囲に。image_ops.drop_picture）。画像がなければ、［開く］と同じく開く（1つだけ。開けない種類は open_path が
+        知らせる）。"""
+        pictures = [Path(p) for p in paths if Path(p).suffix.lower() in IMAGE_SUFFIXES and Path(p).is_file()]
+        if pictures:
+            self.drop_picture(pictures[0], widget is self.grid.body, x_root, y_root)
+            return
+        if len(paths) != 1:
+            messagebox.showinfo(APP_NAME, "開くファイルを1つだけ落としてください。", parent=self)
+            return
+        path = Path(paths[0])
+        if path.is_dir():
+            messagebox.showinfo(APP_NAME, f"フォルダは開けません：{path.name}", parent=self)
+            return
+        self.open_path(path)
 
     # ---------- 開く ----------
 
@@ -131,6 +185,11 @@ class FileMixin:
             if unknown and not messagebox.askyesno(
                     APP_NAME, "元の語が分からない記号があります（PDF にも記号のまま出ます）：\n" + "、".join(unknown[:10])
                     + "\n\nこのまま保存しますか？", parent=self):
+                return False
+            missing = s.missing_images()
+            if missing and not messagebox.askyesno(
+                    APP_NAME, "データのない図があります（PDF なしで開いたときなど。PDF には何も出ません）：図 "
+                    + "・".join(map(str, missing[:10])) + "\n\nこのまま保存しますか？", parent=self):
                 return False
         path = s.pdf_path
         if path is None:

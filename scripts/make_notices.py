@@ -34,6 +34,11 @@ def _dist_license_files(dist: str) -> list[Path]:
     return sorted(out or fallback)
 
 
+# tkdnd の使用許諾は、tkdnd.tcl の先頭のコメントに書いてある（tkinterdnd2 に別のファイルがない。VA Document と同じ）
+def _tkdnd_tcl() -> list[Path]:
+    return [Path(metadata.distribution("tkinterdnd2").locate_file("tkinterdnd2/tkdnd/win-x64/tkdnd.tcl"))]
+
+
 # (表示する名前, 配布の名前〔版を読む。None は版を書かない〕, 用途, ライセンス, 全文〔ファイルの並び か 関数〕)
 # 部品を足したら、ここに足す（例：("ReportLab", "reportlab", "PDF の作成", "BSD License", lambda: _dist_license_files("reportlab"))）
 COMPONENTS = [
@@ -59,7 +64,11 @@ COMPONENTS = [
     ("openpyxl", "openpyxl", "Excel のファイルの取り込み", "MIT License", lambda: _dist_license_files("openpyxl")),
     ("et_xmlfile", "et_xmlfile", "openpyxl が使う", "MIT License", lambda: _dist_license_files("et_xmlfile")),
     ("fontTools", "fonttools", "書体の埋め込みの許可の確かめ", "MIT License", lambda: _dist_license_files("fonttools")),
-    ("Pillow", "pillow", "ボタンのアイコン・プレビューの画像", "MIT-CMU License", lambda: _dist_license_files("pillow")),
+    ("Pillow", "pillow", "ボタンのアイコン・プレビューの画像・図の取り込み", "MIT-CMU License", lambda: _dist_license_files("pillow")),
+    ("tkinterdnd2", "tkinterdnd2", "エクスプローラーからのドラッグアンドドロップ", "MIT License",
+     lambda: _dist_license_files("tkinterdnd2")),
+    ("tkdnd 2.10.1", None, "エクスプローラーからのドラッグアンドドロップ（tkinterdnd2 に入っている Tk の拡張）",
+     "BSD 形式（Tcl/Tk と同じ条項）", _tkdnd_tcl),
     ("Fluent UI System Icons", None, "ボタンのアイコン（VA Document から写したもの）", "MIT License",
      [ROOT / "src" / "va_table" / "icons" / "LICENSE"]),
     ("IPAフォント（IPA明朝・IPAゴシック）Ver.003.03", None,
@@ -92,7 +101,16 @@ def build() -> Path:
         if not paths:
             raise SystemExit(f"{name} のライセンスの文が見つかりません。")
         for path in paths:
-            parts += [f"--- {path.name} ---", path.read_text(encoding="utf-8-sig", errors="replace").rstrip(), ""]
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
+            if path.suffix == ".tcl":
+                # Tcl のファイル（tkdnd.tcl）は、先頭のコメント（著作権と使用許諾）だけを写す（VA Document と同じ）
+                head = []
+                for line in text.splitlines():
+                    if not line.startswith("#"):
+                        break
+                    head.append(line[2:] if line.startswith("# ") else line[1:])
+                text = "\n".join(head).strip("\n")
+            parts += [f"--- {path.name} ---", text.rstrip(), ""]
         parts.append("")
     OUTPUT.write_text("\n".join(parts) + "\n", encoding="utf-8", newline="\n")
     return OUTPUT

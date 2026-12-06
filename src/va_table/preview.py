@@ -76,7 +76,7 @@ class PreviewMixin:
         from .pdfpages import PdfPages
         try:
             lays = self.session.layouts(highlight=True)
-            data = pdf_bytes(lays, self.session.settings, highlight=True)
+            data = pdf_bytes(lays, self.session.settings, highlight=True, images=self.session.images)
         except Exception as e:
             self.errors.record(e, "プレビュー")
             self.status.configure(text="プレビューを作れませんでした。［ヘルプ］→［診断情報をコピー］の内容を添えて、ご連絡ください。")

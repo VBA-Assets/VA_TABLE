@@ -53,10 +53,10 @@ def area(sheet):
 
 
 def blocking_lines(sheet, a):
-    """見出しの行より下にかかる線（コネクタ）か斜線があるか（行を隠したり入れ替えたりすると、線や斜線の位置がずれるので、
-    フィルタ・並べ替えをしない）。"""
+    """見出しの行より下にかかる線（コネクタ）・斜線・図があるか（行を隠したり入れ替えたりすると、線・斜線・図の位置がずれるので、
+    フィルタ・並べ替えをしない。図は 2026-12-06 班長決定）。"""
     return (any(max(k.r1, k.r2, k.r1b, k.r2b) > a.head for k in sheet.connectors)
-            or any(d[2] > a.head for d in sheet.diagonals))
+            or any(d[2] > a.head for d in sheet.diagonals + sheet.images))
 
 
 def shown(text):

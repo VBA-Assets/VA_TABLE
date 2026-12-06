@@ -14,7 +14,8 @@ PACKAGE = "va_table"
 
 # 配るプログラムが読み込む外の部品：{import の名前: 配布の名前}。標準ライブラリ（tkinter を含む）は書かない
 RUNTIME_PACKAGES = {"reportlab": "reportlab", "pypdf": "pypdf", "pdfplumber": "pdfplumber", "pypdfium2": "pypdfium2",
-                    "fontTools": "fonttools", "PIL": "pillow", "openpyxl": "openpyxl"}
+                    "fontTools": "fonttools", "PIL": "pillow", "openpyxl": "openpyxl",
+                    "tkinterdnd2": "tkinterdnd2"}
 
 # MIT License と両立するライセンス（配布の情報の License・Classifier に、どれかの語が入っていること）
 COMPATIBLE = ("MIT", "BSD", "Apache", "PSF", "Python Software Foundation", "ISC", "HPND", "MIT-CMU", "Zlib")

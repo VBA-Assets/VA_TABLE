@@ -6,7 +6,11 @@
 ・行・列の境目の画素（Grid._positions）と、画面の書体の字の幅（Grid._advance）は、覚えて使う。
 ・続きの字は、PDF の位置と RUN_TOLERANCE 画素より離れない間は、1つの部品にまとめて描く（_put_chars。1字ずつの部品だと、
   送るたびの描き直しが遅い）。
+・図は、表の全体を描き直すときに、すべてを描く（行ごとには描き直さない。図は字の下に敷く）。倍率に合わせて縮めた画像は覚えて
+  おき、同じ大きさなら作り直さない（_image_photo）。
 """
+import io
+
 from . import filtering, marks, theme
 from .book import THIN, col_name
 from .fonts import Measure, default_fonts
@@ -23,6 +27,7 @@ CHANGED_MARK = theme.ACCENT     # AI の回答で変わったセルの印（右�
 RAW_MIN_SCALE = 0.55            # ［マークダウン］でセルに収まらない字は、この倍率まで小さくする
 DRAW_MARGIN_ROWS = 20           # 字を描くのは、見えている行と、その上下この行数まで（大きい表でも重くならないように）
 RUN_TOLERANCE = 1.0             # 字をまとめて描くとき、PDF の組み方の位置から離れてよい画素
+MISSING_IMAGE = "#a0a0a0"       # データのない図の枠（PDF なしで開いたときなど）
 
 
 class TkMeasure:
@@ -142,12 +147,44 @@ class GridDraw:
         for r in range(s.rows + 1):
             y = self.cy(r)
             b.create_line(0, y, w, y, fill=GRID_LINE, tags="gridline")
+        self._draw_images()
         first, last = self._rows_to_draw()
         self._drawn_rows = (first, last)
         self._draw_rows(range(first, last + 1))
         self._draw_lines()
         self._draw_selection()
         b.tag_raise("filterbtn")
+
+    def _draw_images(self):
+        """図を描く（字・罫線の下。PDF と同じく、範囲の全体に縦横の比を保って収め、中央に置く）。データのない図は、範囲に灰色の
+        枠と対角線を描く。"""
+        s, b = self.sheet, self.body
+        pictures = self.host.session.images
+        photos = {}
+        for d in s.images:
+            pic = pictures.get(d[4])
+            if pic is None:
+                x0, y0, x1, y1 = self._range_px(*d[:4])
+                b.create_rectangle(x0 + 2, y0 + 2, x1 - 2, y1 - 2, outline=MISSING_IMAGE, tags="image")
+                b.create_line(x0 + 2, y0 + 2, x1 - 2, y1 - 2, fill=MISSING_IMAGE, tags="image")
+                b.create_line(x0 + 2, y1 - 2, x1 - 2, y0 + 2, fill=MISSING_IMAGE, tags="image")
+                continue
+            x0, y0, x1, y1 = (v * self.px_mm for v in s.image_box(d, *pic.size))
+            size = (max(1, round(x1 - x0)), max(1, round(y1 - y0)))
+            photo = self._image_photo(d[4], pic, size)
+            photos[(d[4], size)] = photo
+            b.create_image(round(x0), round(y0), image=photo, anchor="nw", tags="image")
+        self._photos = photos           # 描いている図だけを覚える（Tk の画像は、参照がなくなると消える）
+
+    def _image_photo(self, number, pic, size):
+        """図を size（画素）に縮めた Tk の画像。同じ図・同じ大きさは、前に作ったものを使う。"""
+        old = self._photos.get((number, size))
+        if old is not None:
+            return old
+        from PIL import Image, ImageTk
+        with Image.open(io.BytesIO(pic.data)) as im:
+            small = im.convert("RGB").resize(size, Image.LANCZOS)
+        return ImageTk.PhotoImage(small, master=self.body)
 
     def _visible_rows(self):
         """表に見えている (始めの行, 終わりの行)。画面に出る前は、画面の高さの分とする。"""

@@ -13,6 +13,14 @@ def _config_dir(tmp_path, monkeypatch):
     return folder
 
 
+@pytest.fixture(autouse=True)
+def _no_copied_files(monkeypatch):
+    """貼り付けの試験が、利用者の PC のクリップボードにあるファイル（エクスプローラーでコピーしたもの）に左右されないようにする
+    （ファイルがあれば字より先に読むため。2026-12-06）。試すときは、試験の中で True に差し替える。"""
+    from va_table import clipboard
+    monkeypatch.setattr(clipboard, "has_files", lambda: False)
+
+
 @pytest.fixture
 def cfg(tmp_path):
     from va_table import config

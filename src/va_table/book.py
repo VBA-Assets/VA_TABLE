@@ -12,6 +12,9 @@
 ・斜線（右下がり・右上がり。両方そろえば×。家系図で亡くなった人の箱に引く）は、範囲と向きで持ち、範囲の全体の対角に引く
   （Excel の斜線の罫線は1つのセルか結合したセルに引くが、VA Table にはセルの結合がなく、箱が2つ以上のセルにまたがることが
   あるため。2026-12-05 班長決定）。
+・図（写真など）も、斜線と同じく範囲と番号で持ち、範囲の全体に、縦横の比を保って収まるいちばん大きい大きさで、中央に置く
+  （Excel 365 の［セルに配置］と同じ考え。2026-12-06 班長指示。検討_図の挿入.md）。図のデータは、ここには持たない
+  （session.Session.images。番号で結ぶ）。
 ・長さは mm で持つ（利用者が変えたくなる初めの値は、下の定数の1か所に集める）。行・列の番号は 0 から数える。
 """
 import copy
@@ -190,14 +193,30 @@ class Connector:
         return True
 
 
-def _shift_diagonal(d, at, n, rows):
-    """斜線 (上, 左, 下, 右, 向き) を、行（rows が偽なら列）の挿入・削除に合わせる（コネクタと同じ）。すべて消えたら None。"""
+def _shift_box(d, at, n, rows):
+    """斜線 (上, 左, 下, 右, 向き)・図 (上, 左, 下, 右, 番号) を、行（rows が偽なら列）の挿入・削除に合わせる（コネクタと同じ）。
+    すべて消えたら None。"""
     r1, c1, r2, c2, way = d
     if rows:
         span = _shift_span(r1, r2, at, n)
         return None if span is None else (span[0], c1, span[1], c2, way)
     span = _shift_span(c1, c2, at, n)
     return None if span is None else (r1, span[0], r2, span[1], way)
+
+
+IMAGE_PADDING_MM = 0.5          # 図と範囲の端の間（罫線に重ならないように）
+
+
+def fit_picture(box, width, height, padding=IMAGE_PADDING_MM):
+    """箱 (左, 上, 右, 下) の内側（端から padding を除く）に、幅 width・高さ height（画素などの比）の図を、縦横の比を保って
+    収まるいちばん大きい大きさで中央に置いたときの (左, 上, 右, 下)。"""
+    x0, y0, x1, y1 = box
+    pad_x, pad_y = min(padding, (x1 - x0) / 4), min(padding, (y1 - y0) / 4)
+    room_w, room_h = x1 - x0 - 2 * pad_x, y1 - y0 - 2 * pad_y
+    k = min(room_w / max(width, 1), room_h / max(height, 1))
+    w, h = width * k, height * k
+    left, top = x0 + (x1 - x0 - w) / 2, y0 + (y1 - y0 - h) / 2
+    return left, top, left + w, top + h
 
 
 CROSS_MARK_MM = 2.8              # コネクタの中央の×の幅と高さ（離婚した夫婦の線の印。2026-12-05）
@@ -251,6 +270,9 @@ class Sheet:
     # 斜線 [(上の行, 左の列, 下の行, 右の列, 向き)]。範囲の全体の対角に引く。同じ範囲に両方の向きがあれば×（家系図で亡くなった
     # 人の箱。2026-12-05 班長指示）
     diagonals: list = field(default_factory=list)
+    # 図 [(上の行, 左の列, 下の行, 右の列, 番号)]。範囲の全体に収めて置く（2026-12-06 班長指示）。番号は文書の中で振り、図の
+    # データ（session.Session.images）と結ぶ。データは構文ファイルに書かず、PDF の中にだけ持つ（図は仮名化できないため）
+    images: list = field(default_factory=list)
     header: str = ""                                 # ヘッダー（上の余白に出す字。記号入り）
     # 表題：表の上に置く字（記号入り。1行。配置は文書の種類で決まる。表のセルではなく、ヘッダー・フッターと同じように
     # シートごとに決める。2026-11-29 班長指示）。title_rows（各ページに繰り返す行）とは別のもの
@@ -293,9 +315,9 @@ class Sheet:
             self.cells.pop((r, c), None)
 
     def has_content(self):
-        """表に字・罫線・コネクタ・斜線のどれかがあるか（ないときは、表とプレビューに現在行の地の色を付けない。字のない白紙で
+        """表に字・罫線・コネクタ・斜線・図のどれかがあるか（ないときは、表とプレビューに現在行の地の色を付けない。字のない白紙で
         1行目だけが灰色に見えないように。VA Document の現在行の強調表示と同じ。2026-12-02）。"""
-        return bool(self.cells or self.hlines or self.vlines or self.connectors or self.diagonals)
+        return bool(self.cells or self.hlines or self.vlines or self.connectors or self.diagonals or self.images)
 
     # ---------- フィルタで隠れた行 ----------
 
@@ -328,7 +350,7 @@ class Sheet:
         return x, y, x + self.col_widths[c], y + self.row_heights[r]
 
     def used_size(self):
-        """使っている範囲の (行の数, 列の数)。字・罫線・コネクタ・斜線のあるいちばん下の行と右の列まで（左上の空いた行・列は、
+        """使っている範囲の (行の数, 列の数)。字・罫線・コネクタ・斜線・図のあるいちばん下の行と右の列まで（左上の空いた行・列は、
         余白として残す）。何もなければ (1, 1)。PDF には、この範囲を指定のページ数に分けて入れる。"""
         rows, cols = 1, 1
         for (r, c) in self.cells:
@@ -340,7 +362,7 @@ class Sheet:
         for k in self.connectors:
             rows = max(rows, k.r1b + 1, k.r2b + 1)
             cols = max(cols, k.c1b + 1, k.c2b + 1)
-        for _, _, r2, c2, _ in self.diagonals:
+        for _, _, r2, c2, _ in self.diagonals + self.images:
             rows, cols = max(rows, r2 + 1), max(cols, c2 + 1)
         return min(rows, self.rows), min(cols, self.cols)
 
@@ -432,12 +454,13 @@ class Sheet:
         self.vlines = {(r + n if r >= at else r, c): k for (r, c), k in self.vlines.items()}
         for k in self.connectors:
             k.shift_rows(at, n)
-        self.diagonals = [_shift_diagonal(d, at, n, True) for d in self.diagonals]
+        self.diagonals = [_shift_box(d, at, n, True) for d in self.diagonals]
+        self.images = [_shift_box(d, at, n, True) for d in self.images]
         return n
 
     def delete_rows(self, at, n=1):
         """at 行目から n 行を消す（その行の字・罫線を消す。コネクタは、始点か終点の範囲の行がすべて消えたら消し、
-        そうでなければ範囲を縮める。斜線も同じ）。行は1行は残す。"""
+        そうでなければ範囲を縮める。斜線・図も同じ）。行は1行は残す。"""
         n = min(n, self.rows - at, self.rows - 1)
         if n <= 0:
             return 0
@@ -451,7 +474,8 @@ class Sheet:
                        if not at <= r < at + n}
         self.vlines = {(r - n if r >= at + n else r, c): k for (r, c), k in self.vlines.items() if r not in gone}
         self.connectors = [k for k in self.connectors if k.shift_rows(at, -n)]
-        self.diagonals = [d for d in (_shift_diagonal(d, at, -n, True) for d in self.diagonals) if d]
+        self.diagonals = [d for d in (_shift_box(d, at, -n, True) for d in self.diagonals) if d]
+        self.images = [d for d in (_shift_box(d, at, -n, True) for d in self.images) if d]
         return n
 
     def insert_cols(self, at, n=1):
@@ -467,7 +491,8 @@ class Sheet:
         self.vlines = {(r, c + n if c > at else c): k for (r, c), k in self.vlines.items()}
         for k in self.connectors:
             k.shift_cols(at, n)
-        self.diagonals = [_shift_diagonal(d, at, n, False) for d in self.diagonals]
+        self.diagonals = [_shift_box(d, at, n, False) for d in self.diagonals]
+        self.images = [_shift_box(d, at, n, False) for d in self.images]
         return n
 
     def delete_cols(self, at, n=1):
@@ -483,7 +508,8 @@ class Sheet:
         self.vlines = {(r, c - n if c >= at + n else c): k for (r, c), k in self.vlines.items()
                        if not at <= c < at + n}
         self.connectors = [k for k in self.connectors if k.shift_cols(at, -n)]
-        self.diagonals = [d for d in (_shift_diagonal(d, at, -n, False) for d in self.diagonals) if d]
+        self.diagonals = [d for d in (_shift_box(d, at, -n, False) for d in self.diagonals) if d]
+        self.images = [d for d in (_shift_box(d, at, -n, False) for d in self.images) if d]
         return n
 
     # ---------- コネクタ ----------
@@ -552,6 +578,28 @@ class Sheet:
         self.diagonals += [b + (w,) for b in boxes for w in ways]
         return True
 
+    # ---------- 図（2026-12-06 班長指示） ----------
+
+    def image_box(self, image, width, height):
+        """図 (上, 左, 下, 右, 番号) を置く (左, 上, 右, 下)（mm。シートの左上から）。width・height は図の画素の数（縦横の比）。"""
+        return fit_picture(self.range_box(*image[:4]), width, height)
+
+    def put_image(self, box, number):
+        """範囲 box (上, 左, 下, 右) に図を置く。範囲にかかる図があれば、取り替える（Excel の［セルに配置］で、図のあるセルに
+        入れたときと同じ）。"""
+        self.remove_images([box])
+        self.images.append(tuple(box) + (number,))
+
+    def images_in(self, boxes):
+        """範囲 boxes のどれかに、1つでもセルがかかる図。"""
+        return [d for d in self.images if any(overlaps(d, b) for b in boxes)]
+
+    def remove_images(self, boxes):
+        """範囲 boxes のどれかにかかる図を消し、消した数を返す（箱の中の1つのセルを選んでも消える。斜線と同じ）。"""
+        gone = self.images_in(boxes)
+        self.images = [d for d in self.images if d not in gone]
+        return len(gone)
+
 def check_connector(direction, start, end):
     """コネクタを引けるかを確かめ、引けなければ理由の文を返す（引けるなら None）。start・end は始点・終点の範囲
     (上の行, 左の列, 下の行, 右の列)。VAコネクトと同じく、「右へ」は終点が始点より右に、「下へ」は終点が始点より下に
@@ -581,6 +629,10 @@ class Book:
         while f"{DEFAULT_SHEET_NAME}{n}" in names:
             n += 1
         return f"{DEFAULT_SHEET_NAME}{n}"
+
+    def image_numbers(self):
+        """表に置いた図の番号（すべてのシート）。"""
+        return {d[4] for s in self.sheets for d in s.images}
 
     def is_empty(self):
         """白紙か（シートが1つで、名前のほかは、できたばかりのシートと同じ。絞り込みは画面の状態なので数えない）。"""

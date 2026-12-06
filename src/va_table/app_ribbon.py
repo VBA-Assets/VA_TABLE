@@ -2,7 +2,7 @@
 import tkinter as tk
 from tkinter import ttk
 
-from . import config, marks, theme
+from . import marks, theme
 from .book import BORDER_COMMANDS, DOWN, LINE_KINDS, RIGHT, THIN
 from .doctypes import DOC_TYPES, ORIENTATION_LABELS, PAGE_NUMBER_LABELS
 from .ribbon import Ribbon, labeled_rows
@@ -16,8 +16,9 @@ class RibbonMixin:
     AI_BOX_PACK = {"side": "right", "anchor": "n", "pady": (0, 4)}
     def _build_ribbon(self):
         """リボン（VA Document と同じ形）。組の順は、ファイル・レイアウト・書式・セル・コネクタ・編集・表示。
-        「AI 連携」の組は、白い地を枠で囲んでウィンドウの右上に置く。VA Document の「挿入」の組と、「書式」の［見出し］
-        ［箇条書き］［段落番号］は置かない（2026-11-28 班長指示）。"""
+        「AI 連携」の組は、白い地を枠で囲んでウィンドウの右上に置く。「書式」の［見出し］［箇条書き］［段落番号］と「挿入」の組は
+        置かない（2026-11-28 班長指示）。2026-12-06 に足した［図］は「セル」の組に置く（同日 班長指示。はじめは「挿入」の組を
+        作って［図］だけを置いたが、班長の指示で組を除き、「セル」の組に移した）。"""
         top = ttk.Frame(self)
         top.pack(fill="x", padx=8, pady=(8, 0))
         self._ai_box = box = ttk.Frame(top, style="Border.TFrame", padding=1)
@@ -87,7 +88,7 @@ class RibbonMixin:
         g.small("フッター", lambda: self.on_area("footer"))
 
     def _ribbon_cell(self, rb):
-        """リボンの「セル（列の幅・行の高さ・字の大きさ・罫線・折り返し）」。"""
+        """リボンの「セル（列の幅・行の高さ・字の大きさ・罫線・折り返し・図）」。"""
         # セル：列の幅・行の高さ（mm）、字の大きさ（ポイント。シートごと）。どれも欄をいつも出し、選んでいる列・行・シートの
         # 値を見せる（2026-11-28 班長指示。それまでは、列の幅・行の高さはボタンで、押すと画面を開いた）
         g = rb.group("セル")
@@ -117,6 +118,11 @@ class RibbonMixin:
         self.wrap_check = tk.Checkbutton(frame, text="文字列を折り返す", variable=self.wrap_var, command=self.on_text_wrap,
                                          background=theme.WINDOW_BG, padx=self._under_icon())
         self.wrap_check.grid(row=1, column=3, sticky="w", padx=(8, 0))
+        # ［図］：画像のファイルを選び、選んだ範囲に置く。［字の大きさ］の欄と同じ行に置く（2026-12-06 班長指示「挿入グループを
+        # 削除し、セルグループに追加する」）
+        self.image_button = ttk.Button(frame, text="図", command=self.on_image, style="Ribbon.TButton",
+                                       takefocus=False, **g._images("図", None, False))
+        self.image_button.grid(row=2, column=3, sticky="w", padx=(8, 0))
         g.block(frame)
         self._fit_rows(frame)
         self.border_menu = tk.Menu(self, tearoff=False)
@@ -168,21 +174,8 @@ class RibbonMixin:
         g.stack(tk.Checkbutton(g.body, text="プレビュー", variable=self.preview_var, command=self.on_toggle_preview))
         self.sheets_var = tk.BooleanVar(value=self.cfg.sheets_visible)
         g.stack(tk.Checkbutton(g.body, text="シート", variable=self.sheets_var, command=self.on_toggle_sheets))
-        # 表の表示の倍率（画面だけ。PDF には関係しない。2026-11-28 班長指示）
-        frame, (self.zoom_box,) = labeled_rows(g.body, [
-            ("倍率", lambda m: ttk.Combobox(m, state="readonly", width=6, justify="right",
-                                          values=[f"{z}%" for z in config.ZOOM_CHOICES]))])
-        self.zoom_box.set(f"{self.cfg.table_zoom}%")
-        self.zoom_box.bind("<<ComboboxSelected>>", self.on_zoom)
-        frame.configure(padding=(self._under_icon(3), 0, 0, 0))         # 「倍率」の字を、下のアイコンの左端にそろえる
-        g.stack(frame)
-        # ［マークダウン］：チェックを入れると、表のセルの字を記号付き（記号は青い字）で出す。外すと、仕上がりの形（書式を当てた形）で
-        # 出す。Word の［編集記号の表示］と同じ考え方。この PC の設定に覚える（2026-11-28 班長決定。既定は外す。
-        # 名前は、はじめ［記号］とし、2026-11-30 班長指示で［マークダウン］に改めた。VA Document のエディターと同じ書き方の字を出すため）
-        self.marks_var = tk.BooleanVar(value=self.cfg.show_marks)
-        self.marks_check = tk.Checkbutton(g.body, text="マークダウン", variable=self.marks_var, command=self.on_toggle_marks,
-                                          padx=self._under_icon())
-        g.stack(self.marks_check)
+        # 「倍率」の欄と［マークダウン］のチェックは、2026-12-06 班長指示で、テーブルの上の段（［パスをコピー］の段）に移した
+        # （app._build_name_row。［マークダウン］は［構文］［書式付き］の切り替えにした）
         # ［蛍光ペン］は、この組の一番下に置く（2026-11-29 班長指示）
         self.highlight_button = g.small("蛍光ペン", self.on_highlight)
 

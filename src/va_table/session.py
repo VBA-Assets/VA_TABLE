@@ -4,6 +4,9 @@ session.py と同じ考え方）。
 ・表（self.book）のセルの字は、記号（仮名化した語を置き換えたもの）で持つ。実名の字は、PDF に組むときに記号を元の語に戻して作り、
   ファイルにはしない。手元に残すのは、PDF（実名）と構文ファイル（記号）の2つで、いつも同じ版で保存する。
 ・辞書・対応表はメモリの中だけに持つ（Dictionary）。開き直したときは、構文ファイルと PDF を突き合わせて作り直す。
+・図のデータ（self.images。番号 → images.Picture）も、メモリの中だけに持ち、保存すると PDF の中に入る。開き直したときは、
+  PDF から取り出す（構文ファイルには、番号と範囲だけを書く。図は仮名化できないため。2026-12-06 班長指示）。消した図のデータも、
+  文書を閉じるまで持っておく（Ctrl+Z で図を戻せるように。番号は使い回さない）。
 """
 import hashlib
 from dataclasses import dataclass, field, replace
@@ -13,6 +16,7 @@ from . import marks, tablefile, vatb
 from .book import AREAS, Book
 from .doctypes import LANDSCAPE, PORTRAIT
 from .layout import auto_row_heights, fit_col_widths, fit_row_heights, layout_sheet
+from .pdfimages import read_images
 from .pdfwriter import pdf_bytes, read_id, write_pdf
 from .pseudonym import Dictionary, NotRegistrable, tokens_in, trim_selection
 from .recover import Recovery, rebuild_dictionary
@@ -54,6 +58,7 @@ class Session:
         self.settings = self.default_settings()
         self.book = Book()
         self.dictionary = Dictionary()
+        self.images = {}                # 図のデータ（番号 → images.Picture）
         prompt = self.cfg.ai_prompt
         self.prompt = None if not prompt or vatb.is_default_prompt(prompt) else prompt
         self.pdf_path = None
@@ -111,7 +116,7 @@ class Session:
 
     def preview_pdf(self, highlight=True):
         """プレビュー・印刷の PDF（メモリの中だけ。識別子は入れない）。highlight なら、蛍光ペンと仮名化した語の地の色を付ける。"""
-        return pdf_bytes(self.layouts(highlight), self.settings, highlight=highlight)
+        return pdf_bytes(self.layouts(highlight), self.settings, highlight=highlight, images=self.images)
 
     def _variants(self, sheet):
         """(行, 列) のセルの字の並び：画面の字（記号）と、PDF の字（実名）。幅・高さは、両方が入る値にする。"""
@@ -153,7 +158,7 @@ class Session:
         """PDF と構文ファイルを、同じ文書ID・同じ（1つ上げた）版で保存する。"""
         pdf_path = Path(pdf_path or self.pdf_path)
         version = self.version + 1
-        data = pdf_bytes(self.layouts(), self.settings, self.doc_id, version)
+        data = pdf_bytes(self.layouts(), self.settings, self.doc_id, version, images=self.images)
         write_pdf(data, str(pdf_path))
         vatb.write_file(self.vatb_path, self.vatb_text(version))
         self._vatb_stamp = _stamp(self.vatb_path)
@@ -162,6 +167,18 @@ class Session:
         self.saved_state = self.state()
         self.cfg.remember_pdf_folder(pdf_path.parent)
         self.cfg.remember_settings(self.settings)
+
+    # ---------- 図 ----------
+
+    def add_image(self, picture):
+        """図のデータを足し、番号を返す（その文書で使ったことのある番号の最大＋1。消した図の番号は使い回さない）。"""
+        number = max(set(self.images) | self.book.image_numbers() | {0}) + 1
+        self.images[number] = picture
+        return number
+
+    def missing_images(self):
+        """表に置いたのに、データのない図の番号（PDF なしで開いた、構文ファイルの行を写した、など）。"""
+        return sorted(self.book.image_numbers() - set(self.images))
 
     # ---------- 仮名化 ----------
 
@@ -345,12 +362,30 @@ class Session:
             self.settings = content.settings
         self.dictionary = d
         self.book = content.book
+        self.images = read_images(str(pdf_path)) if pdf_path else {}
+        messages += self._image_messages(bool(pdf_path))
         self.pdf_path = Path(pdf_path) if pdf_path else None
         self.vatb_file = Path(path)
         self._vatb_stamp = _stamp(path)
         if pdf_path and r.exact and pdf_version == content.version and not content.unknown:
             self.saved_state = self.state()
         return OpenResult(r, messages)
+
+    def _image_messages(self, with_pdf):
+        """開いたときの、図についての知らせ。"""
+        out = []
+        missing = self.missing_images()
+        if missing and not with_pdf:
+            out.append("PDF なしで開いたので、図は戻りません（プレビューでは、図の範囲に枠だけを出します）：図 "
+                       + "・".join(map(str, missing[:10])))
+        elif missing:
+            out.append("構文ファイルにある図のデータが、PDF にありません（プレビューでは、図の範囲に枠だけを出します）：図 "
+                       + "・".join(map(str, missing[:10])))
+        extra = sorted(set(self.images) - self.book.image_numbers())
+        if extra:
+            out.append("PDF にある図が、構文ファイルにありません（このまま保存すると、PDF から消えます）：図 "
+                       + "・".join(map(str, extra[:10])))
+        return out
 
     def resolve(self, answers):
         """利用者が答えた記号の元の語（{記号: 語}。空の語は記号のまま）を辞書に入れる。"""

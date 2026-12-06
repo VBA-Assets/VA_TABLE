@@ -42,6 +42,7 @@ BUTTON_ICONS = {
     "展開": "chevron_double_down", "折りたたむ": "chevron_double_up",
     # VA Table で足したボタン（drawn_icons.py で描く。2026-11-28 班長指示）
     "罫線": "border_all", "右へ引く": "connect_right", "下へ引く": "connect_down",
+    "図": "image",      # VA Document の［画像］と同じアイコン（2026-12-06）
 }
 
 

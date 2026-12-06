@@ -1,6 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 # 実行ファイル（dist\VA_Table.exe）を作る（標準 02「ビルドと配布物」。1つのファイルの exe、画面のみ）。
 # 作り方：python -m PyInstaller va_table.spec --noconfirm
+
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 #
 # 入れるもの：ウィンドウのアイコン（assets の .ico。Tk のウィンドウには実行時にファイルとして読ませるため、展開先の assets に入れる）
 # 入れないもの：試験の部品、ほかの GUI、PyMuPDF（AGPL）など MIT License と両立しない部品
@@ -11,15 +13,17 @@ datas = [
     ('src/va_table/icons/png', 'va_table/icons/png'),
     ('src/va_table/icons/LICENSE', 'va_table/icons'),
 ]
+# エクスプローラーからのドラッグアンドドロップ（tkinterdnd2 の tkdnd。Tcl のファイルと DLL。VA Document の va_document.spec と同じ）
+datas += collect_data_files('tkinterdnd2')
 # 同梱の IPA書体（assets/fonts。Mac などで使う）は入れない（Windows ではＭＳ 明朝を使う。fonts.default_fonts）
 excludes = ['pytest', 'fitz', 'pymupdf', 'PyQt5', 'PyQt6', 'PySide2', 'PySide6', 'matplotlib', 'numpy', 'pandas']
 
 a = Analysis(
     ['main.py'],
     pathex=['src'],
-    binaries=[],
+    binaries=collect_dynamic_libs('tkinterdnd2'),
     datas=datas,
-    hiddenimports=[],
+    hiddenimports=['tkinterdnd2'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

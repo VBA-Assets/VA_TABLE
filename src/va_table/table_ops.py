@@ -1,4 +1,5 @@
-"""表の操作（セルの字・書式・罫線・列の幅と行の高さ・行と列の挿入と削除・コネクタ・コピーと貼り付け・元に戻す・シート）。
+"""表の操作（セルの字・書式・列の幅と行の高さ・行と列の挿入と削除・コピーと貼り付け・元に戻す・シート）。
+罫線・斜線・コネクタの操作は line_ops.py。図の操作は image_ops.py（Ctrl+V の画像も、字がないときは image_ops.paste_picture に渡す）。
 
 メインの画面（app.MainWindow）の部品（mixin）。表を変える操作は、すべて begin_change（Ctrl+Z の記録）→ 変える → changed の順にする。
 """
@@ -6,9 +7,8 @@ import copy
 import re
 from tkinter import TclError, messagebox
 
-from . import APP_NAME, filtering, marks
-from .book import (BORDER_COMMAND, BORDER_NONE, MAX_SIZE_MM, MIN_SIZE_MM, Connector, Sheet, check_connector,
-                   col_name, range_address, validate_name)
+from . import APP_NAME, clipboard, filtering, marks
+from .book import MAX_SIZE_MM, MIN_SIZE_MM, Sheet, col_name, validate_name
 from .dialogs import AreaDialog, FilterDialog, NameDialog
 from .fields import format_number, parse_number
 from .layout import page_plan
@@ -205,7 +205,8 @@ class TableMixin:
         return count
 
     def on_delete(self):
-        """Delete：選んだコネクタを消す。コネクタを選んでいなければ、選んだセルの字を消す（罫線は残す。Excel と同じ）。"""
+        """Delete：選んだコネクタを消す。コネクタを選んでいなければ、選んだセルの字と、選んだ範囲にかかる図を消す（罫線は残す。
+        図は、Excel の［セルに配置］の図と同じく、字と一緒に消す。2026-12-06 班長決定）。"""
         g, s = self.grid, self.current_sheet
         if g.connector is not None:
             self.begin_change()
@@ -214,12 +215,14 @@ class TableMixin:
             self.changed("線を削除しました。")
             return
         cells = [k for k in g.selected_cells() if s.text(*k)]
-        if not cells:
+        pictures = s.images_in(g.ranges())
+        if not cells and not pictures:
             return
         self.begin_change()
         for k in cells:
             s.set_text(*k, "")
-        self.changed()
+        s.remove_images(g.ranges())
+        self.changed("図を削除しました（Ctrl+Z で元に戻せます）。" if pictures else None)
 
     def _apply_to_cells(self, func, status=None):
         """選んだセル（字のあるもの）の字を func(字) にする。"""
@@ -378,8 +381,8 @@ class TableMixin:
         if a is None or col not in a.cols:
             return
         if filtering.blocking_lines(s, a):
-            messagebox.showinfo(APP_NAME, "見出しの行より下に線（コネクタ）か斜線があるため、並べ替えとフィルタはできません"
-                                "（行を動かすと、線や斜線の位置がずれるため）。", parent=self)
+            messagebox.showinfo(APP_NAME, "見出しの行より下に線（コネクタ）・斜線・図があるため、並べ替えとフィルタはできません"
+                                "（行を動かすと、線・斜線・図の位置がずれるため）。", parent=self)
             return
         real = lambda text: self.session.dictionary.restore(text)[0]
         values = filtering.values(s, a, col, real)
@@ -442,7 +445,7 @@ class TableMixin:
         filtering.apply(s)
         self.changed(f"{len(a.rows)} 行を{'降順' if descending else '昇順'}に並べ替えました（Ctrl+Z で元に戻せます）。")
 
-    def _filtered_refuse(self, what):
+    def filtered_refuse(self, what):
         """フィルタで行を隠している間は、隠れた行も変わってしまう操作を断る。断ったら True。"""
         if not self.current_sheet.hidden:
             return False
@@ -535,7 +538,7 @@ class TableMixin:
         self.changed(f"{what}を字に合わせました。")
         self._sync_size_boxes()
 
-    def _single_range(self, what):
+    def single_range(self, what):
         """Ctrl で離れた範囲を足しているときは、使えないことを知らせて False を返す（Excel と同じ）。"""
         if len(self.grid.ranges()) == 1:
             return True
@@ -545,7 +548,7 @@ class TableMixin:
 
     def on_insert(self, axis):
         self.grid.commit_edit()
-        if self._filtered_refuse("行や列を挿入") or not self._single_range("挿入"):
+        if self.filtered_refuse("行や列を挿入") or not self.single_range("挿入"):
             return
         s = self.current_sheet
         r1, c1, r2, c2 = self.grid.selection()
@@ -560,7 +563,7 @@ class TableMixin:
 
     def on_delete_lines(self, axis):
         self.grid.commit_edit()
-        if self._filtered_refuse("行や列を削除") or not self._single_range("削除"):
+        if self.filtered_refuse("行や列を削除") or not self.single_range("削除"):
             return
         s = self.current_sheet
         r1, c1, r2, c2 = self.grid.selection()
@@ -574,29 +577,7 @@ class TableMixin:
         g.sel.set((min(r1, s.rows - 1), min(c1, s.cols - 1)))
         self.changed(f"{'行' if axis == 'row' else '列'}を {n} つ削除しました（Ctrl+Z で元に戻せます）。")
 
-    # ---------- 罫線 ----------
-
-    def on_border(self, command):
-        """［罫線］のメニューの項目（book.BORDER_COMMANDS の名前。「下罫線」など）で、罫線を引く・消す。線の種類は項目で決まる
-        （Excel と同じ。コネクタの［線の種類］は使わない。2026-11-28 班長指示）。Ctrl で離れた範囲を足していれば、範囲ごとに
-        引く（外枠なら、範囲ごとの外枠。Excel と同じ）。［枠なし］は斜線も消す（Excel の［枠なし］が斜線も消すのと同じ）。
-        斜線の項目（引き方が斜線の向きの組）は on_diagonal に渡す。"""
-        self.grid.commit_edit()
-        _, _, mode, kind, _ = BORDER_COMMAND[command]
-        if isinstance(mode, tuple):
-            self.on_diagonal(command, mode)
-            return
-        s = self.current_sheet
-        before = (dict(s.hlines), dict(s.vlines), list(s.diagonals))
-        trial = Sheet(col_widths=list(s.col_widths), row_heights=list(s.row_heights), hlines=dict(s.hlines),
-                      vlines=dict(s.vlines), diagonals=list(s.diagonals))
-        for r1, c1, r2, c2 in self.grid.ranges():
-            trial.set_borders(r1, c1, r2, c2, mode, kind)
-        if (trial.hlines, trial.vlines, trial.diagonals) == before:
-            return
-        self.begin_change()
-        s.hlines, s.vlines, s.diagonals = trial.hlines, trial.vlines, trial.diagonals
-        self.changed(f"{command}を引きました。" if mode != BORDER_NONE else "罫線を消しました。")
+    # ---------- 文字列の折り返し ----------
 
     def on_text_wrap(self):
         """［文字列を折り返す］：選んだセル（Ctrl で足した範囲も）を、チェックに合わせて、折り返す・折り返さないにする（Excel と
@@ -612,57 +593,6 @@ class TableMixin:
             self.changed("字を折り返すようにしました。" if on else "字を折り返さないようにしました。")
         self.grid.body.focus_set()
 
-    def on_line_kind(self, event=None):
-        """コネクタの［線の種類］を選んだとき：コネクタを選んでいれば、その線の種類を変える。"""
-        g = self.grid
-        if g.connector is not None:
-            k = self.current_sheet.connectors[g.connector]
-            if k.kind != self.line_kind.get():
-                self.begin_change()
-                k.kind = self.line_kind.get()
-                self.changed()
-        self.grid.body.focus_set()
-
-    # ---------- コネクタ（家系図の線。VAコネクトと同じ引き方） ----------
-
-    def on_connect(self, direction):
-        self.grid.commit_edit()
-        if self._filtered_refuse("線を引くことは"):
-            return
-        g = self.grid
-        ends = g.connector_ends()
-        if ends is None:
-            messagebox.showinfo(APP_NAME, "始点と終点のセルを選択してください。\n"
-                                "始点のセル（範囲）を選び、Ctrl キーを押しながら終点のセル（範囲）を選んでから押します。",
-                                parent=self)
-            return
-        start, end = ends
-        why = check_connector(direction, start, end)
-        if why:
-            messagebox.showinfo(APP_NAME, why, parent=self)
-            return
-        k = Connector(start[0], start[1], end[0], end[1], direction, bool(self.from_center_var.get()),
-                      bool(self.corner_var.get()), self.line_kind.get(), start[2], start[3], end[2], end[3],
-                      bool(self.cross_var.get()))
-        s = self.current_sheet
-        self.begin_change()
-        s.connectors.append(k)
-        self.cross_var.set(False)       # ［×を付ける］は、引いた線だけに効かせ、毎回外す（2026-12-05 班長指示）
-        g.sel.select_connector(len(s.connectors) - 1)
-        self.changed(f"{range_address(*start)} から {range_address(*end)} へ線を引きました（Delete で削除できます）。")
-
-    def on_diagonal(self, command, ways):
-        """［罫線］のメニューの［右下がり斜線］［右上がり斜線］：選んだ範囲（Ctrl で足した範囲も、範囲ごと）の全体の
-        対角に斜線を引く（家系図で亡くなった人の箱。2026-12-05 班長指示）。選んだ範囲にその斜線があれば、引かずに消す
-        （同じ項目で消せるように。Sheet.toggle_diagonals）。"""
-        self.grid.commit_edit()
-        if self._filtered_refuse("斜線を引くことは"):
-            return
-        s = self.current_sheet
-        self.begin_change()
-        drawn = s.toggle_diagonals(self.grid.ranges(), ways)
-        self.changed(f"［{command}］を引きました（もう一度選ぶと消せます）。" if drawn else f"［{command}］を消しました。")
-
     # ======================================================================
     # コピー・切り取り・貼り付け（タブ区切りの字。Excel のセルのコピーと同じ形）
     # ======================================================================
@@ -674,7 +604,7 @@ class TableMixin:
     def on_copy_cells(self, cut=False):
         if self._focus_is_text():
             return False
-        if not self._single_range("切り取り" if cut else "コピー"):
+        if not self.single_range("切り取り" if cut else "コピー"):
             return True
         s = self.current_sheet
         r1, c1, r2, c2 = self.grid.selection()
@@ -696,12 +626,18 @@ class TableMixin:
         return True
 
     def on_paste_cells(self):
+        """Ctrl+V：クリップボードの字（Excel のセルのコピーと同じタブ区切り）を貼る。エクスプローラーでコピーしたファイル・字が
+        なく画像があるときは、選んだ範囲に図として入れる（何を先に見るかは clipboard.peek）。"""
         if self._focus_is_text():
             return False
-        try:
-            data = self.clipboard_get()
-        except TclError:
+        content = clipboard.peek(self)      # 何を先に見るかの決まりは clipboard.py
+        if content.kind == clipboard.FILES:
+            self.paste_picture(files=True)  # パスは字として貼らない。画像のファイルなら図として入れる
             return True
+        if content.kind != clipboard.TEXT:
+            self.paste_picture()
+            return True
+        data = content.text
         rows = parse_tsv(data)
         if not rows:
             return True

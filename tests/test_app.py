@@ -474,6 +474,53 @@ def test_show_marks(app):
     assert "".join(items) == "架空"
 
 
+def test_view_controls_above_table(app):
+    """表示の切り替え［構文］［書式付き］と「倍率」は、テーブルの上の段（［パスをコピー］と同じ段）の右端に置く
+    （メモ帳にならう。2026-12-06 班長指示。それまではリボンの「表示」の組）。押すと記号を出す・隠し、設定に覚える。"""
+    import tkinter as tk
+    from tkinter import ttk
+    row = app._name_row
+    syntax, formatted = app.marks_buttons["構文"], app.marks_buttons["書式付き"]
+    assert app.marks_switch.master is row and app.zoom_box.master is row and app.copy_path_button.master is row
+    assert [w.pack_info()["side"] for w in (app.zoom_box, app.zoom_label, app.marks_switch)] == ["right"] * 3
+    # 段の高さは、［パスをコピー］より高くしない（左のシート・プレビューの題の段とそろえているため）
+    for w in (app.marks_switch, app.zoom_box, app.zoom_label):
+        assert w.winfo_reqheight() <= app.copy_path_button.winfo_reqheight(), w
+    def descendants(w):
+        for c in w.winfo_children():
+            yield c
+            yield from descendants(c)
+    view = next(g for g in app.ribbon.groups if g.title == "表示").body
+    assert not [w for w in descendants(view) if isinstance(w, ttk.Combobox)
+                or isinstance(w, tk.Checkbutton) and str(w.cget("text")) == "マークダウン"]
+    tips = {}
+    for t in app._tooltips:
+        tips.setdefault(t.widget, t.text)
+    assert "記号" in tips[syntax] and "仕上がり" in tips[formatted] and "倍率" in tips[app.zoom_box]
+    # 名前が入りきらないときは、後ろを「…」で省き、［パスをコピー］と右端を押し出さない
+    app.deiconify()
+    app.geometry("1400x700")
+    app._vatb_name_text = "テーブル：" + "長い名前" * 60
+    app._fit_vatb_name()
+    app.update()
+    try:
+        assert str(app.doc_id_label.cget("text")).endswith("…") and app._vatb_name_tip.text == app._vatb_name_text
+        b = app.copy_path_button
+        assert b.winfo_width() >= b.winfo_reqwidth() and b.winfo_x() + b.winfo_width() <= app.marks_switch.winfo_x()
+        app._update_title()
+        app.update()
+        assert not str(app.doc_id_label.cget("text")).endswith("…") and app._vatb_name_tip.text == ""
+    finally:
+        app.withdraw()
+    app.current_sheet.set_text(0, 0, "**架空**")
+    syntax.invoke()
+    assert app.marks_var.get() is True and app.cfg.show_marks and "selected" in syntax.state()
+    formatted.invoke()
+    assert app.marks_var.get() is False and not app.cfg.show_marks and "selected" in formatted.state()
+    items = [app.grid.body.itemcget(i, "text") for i in app.grid.body.find_all() if app.grid.body.type(i) == "text"]
+    assert "".join(items) == "架空"
+
+
 def test_autofit_by_double_click_on_boundary(app):
     """列の名前・行の番号の境目のダブルクリックで、幅・高さを字に合わせる（Excel と同じ。2026-11-29 班長指示）。"""
     grid, s = app.grid, app.current_sheet

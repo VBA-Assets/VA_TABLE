@@ -13,7 +13,7 @@ import re
 import sys
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import font as tkfont, messagebox, ttk
 
 from . import APP_NAME, APP_USER_MODEL_ID, FILE_STEM, config, diagnostics, marks, printing, theme, tooltip, vatb
 from .ai_ops import AiMixin
@@ -27,7 +27,9 @@ from .find_dialog import FindDialog
 from .grid import Grid, ranges_label
 from .help_ops import HelpMixin
 from .layout import page_plan
+from .line_ops import LineMixin
 from .icons import IconSet
+from .image_ops import ImageMixin
 from .preview import PREVIEW_DEFAULT_WIDTH, PreviewMixin
 from .session import Session
 from .table_ops import TableMixin
@@ -63,7 +65,7 @@ def window_icon_path():
     return base / "assets" / f"{FILE_STEM}.ico"
 
 
-class MainWindow(RibbonMixin, PreviewMixin, HelpMixin, TableMixin, FileMixin, AiMixin, tk.Tk):
+class MainWindow(RibbonMixin, PreviewMixin, HelpMixin, TableMixin, LineMixin, ImageMixin, FileMixin, AiMixin, tk.Tk):
     def __init__(self, cfg=None, open_path=None):
         super().__init__()
         self.errors = diagnostics.ErrorLog()
@@ -107,6 +109,8 @@ class MainWindow(RibbonMixin, PreviewMixin, HelpMixin, TableMixin, FileMixin, Ai
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.bind("<FocusIn>", self._on_focus_in)
         self._bind_keys()
+        # エクスプローラーからファイルを落とす（画像は図に、ほかは開く。2026-12-06 班長決定。file_ops）
+        self.file_drop = self._init_file_drop([self.panes, self.grid.body, self.canvas, self.sheet_list])
         if open_path:
             self.after(100, lambda: self.open_path(Path(open_path)))
 
@@ -336,10 +340,38 @@ class MainWindow(RibbonMixin, PreviewMixin, HelpMixin, TableMixin, FileMixin, Ai
         self.status.configure(text=f"テーブルの倍率を {percent}% にしました（PDF には関係しません）。")
 
     def _build_name_row(self, work):
-        row = ttk.Frame(work)
+        """テーブルの上の段：構文ファイルの名前と［パスをコピー］、右端に表示の切り替え［構文］［書式付き］と［倍率］。"""
+        self._name_row = row = ttk.Frame(work)
         row.pack(fill="x")
+        # 右端から置き、名前が長いときに押し出されないようにする。表示の切り替えと倍率は、テーブルだけに効く操作なので、
+        # テーブルの上に置く（2026-12-06 班長指示。それまではリボンの「表示」の組の［マークダウン］のチェックと「倍率」の欄）。
+        # 表の表示の倍率（画面だけ。PDF には関係しない。2026-11-28 班長指示）
+        self.zoom_box = ttk.Combobox(row, state="readonly", width=6, justify="right",
+                                     values=[f"{z}%" for z in config.ZOOM_CHOICES])
+        self.zoom_box.set(f"{self.cfg.table_zoom}%")
+        self.zoom_box.bind("<<ComboboxSelected>>", self.on_zoom)
+        self.zoom_box.pack(side="right", pady=(0, 4))
+        self.zoom_label = ttk.Label(row, text="倍率", padding=(12, 0, 4, 4))
+        self.zoom_label.pack(side="right")
+        # ［構文］［書式付き］：［構文］は、表のセルの字を記号付き（記号は青い字）で出し、［書式付き］は、仕上がりの形（書式を
+        # 当てた形）で出す。メモ帳の表示の切り替えにならう（2026-12-06 班長指示。それまでは［マークダウン］のチェック。名前は、
+        # はじめ［記号］とし、2026-11-30 班長指示で［マークダウン］に改めていた）。この PC の設定に覚える（既定は［書式付き］）
+        self.marks_var = tk.BooleanVar(value=self.cfg.show_marks)
+        self.marks_switch = switch = ttk.Frame(row)
+        switch.pack(side="right", pady=(0, 4))
+        self.marks_buttons = {}
+        for text, value in (("構文", True), ("書式付き", False)):
+            b = ttk.Radiobutton(switch, text=text, value=value, variable=self.marks_var, style=theme.SEGMENT_STYLE,
+                                command=self.on_toggle_marks, takefocus=False)
+            b.pack(side="left")
+            self.marks_buttons[text] = b
         self.doc_id_label = ttk.Label(row, style="Note.TLabel", anchor="w", padding=(4, 0, 0, 4))
         self.doc_id_label.pack(side="left")
+        # 名前が入りきらないときは、後ろを「…」で省き、マウスを重ねると全体を出す（［パスをコピー］と右端の切り替え・倍率を
+        # 押し出さないように。VA Document と同じ。2026-12-06）
+        self._vatb_name_text = ""
+        self._vatb_name_tip = tooltip.Tooltip(self.doc_id_label, "")
+        row.bind("<Configure>", lambda e: self._fit_vatb_name(), add="+")
         self.copy_path_button = ttk.Button(row, text="パスをコピー", style="Small.TButton", command=self.on_copy_path)
         self.copy_path_button.pack(side="left", padx=(8, 0), pady=(0, 4))
 
@@ -384,6 +416,9 @@ class MainWindow(RibbonMixin, PreviewMixin, HelpMixin, TableMixin, FileMixin, Ai
         m.add_command(label="列を挿入", command=lambda: self.on_insert("col"))
         m.add_command(label="列を削除", command=lambda: self.on_delete_lines("col"))
         m.add_separator()
+        m.add_command(label="図を挿入…", command=self.on_image)
+        m.add_command(label="図を削除", command=self.on_delete_images)
+        m.add_separator()
         for axis in title_axes:
             m.add_checkbutton(label=f"この{'行' if axis == 'row' else '列'}を各ページの見出しにする",
                               variable=self.title_vars[axis], command=lambda a=axis: self.on_title_lines(a))
@@ -398,6 +433,7 @@ class MainWindow(RibbonMixin, PreviewMixin, HelpMixin, TableMixin, FileMixin, Ai
         menu = self.cell_menus[where]
         menu.entryconfigure("選択範囲を仮名化…", state="normal" if self.ai_shown() else "disabled")
         menu.entryconfigure("選択範囲の仮名化を解除…", state="normal" if self.selected_tokens() else "disabled")
+        menu.entryconfigure("図を削除", state="normal" if self.selected_images() else "disabled")
         menu.tk_popup(x, y)
 
     def on_border_menu(self):
@@ -496,8 +532,28 @@ class MainWindow(RibbonMixin, PreviewMixin, HelpMixin, TableMixin, FileMixin, Ai
         self.print_button.configure(state=state if printing.available() else "disabled")
         none = "（開かれていません）" if self.session.book.is_empty() else "（保存していません）"
         self.pdf_name_label.configure(text=f"プレビュー：{s.pdf_path.name}" if s.pdf_path and s.version else f"プレビュー：{none}")
-        self.doc_id_label.configure(text=f"テーブル：{s.vatb_path.name}" if s.version else f"テーブル：{none}")
+        self._vatb_name_text = f"テーブル：{s.vatb_path.name}" if s.version else f"テーブル：{none}"
+        self._fit_vatb_name()
         self.copy_path_button.configure(state="normal" if s.version else "disabled")
+
+    def _fit_vatb_name(self):
+        """構文ファイルの名前を、テーブルの上の段に入る分だけ出す（入りきらなければ後ろを「…」で省き、マウスを重ねると全体を
+        出す）。段の幅がまだ決まっていないときは、省かない。"""
+        own = self.__dict__
+        if "zoom_box" not in own or "copy_path_button" not in own:
+            return
+        room = (self._name_row.winfo_width() - self.copy_path_button.winfo_reqwidth() - self.marks_switch.winfo_reqwidth()
+                - self.zoom_label.winfo_reqwidth() - self.zoom_box.winfo_reqwidth() - 24)
+        text = shown = self._vatb_name_text
+        if room > 1:
+            font = tkfont.nametofont(ttk.Style(self).lookup("Note.TLabel", "font") or "TkDefaultFont")
+            if font.measure(text) > room:
+                while shown and font.measure(shown + "…") > room:
+                    shown = shown[:-1]
+                shown += "…"
+        if str(self.doc_id_label.cget("text")) != shown:
+            self.doc_id_label.configure(text=shown)
+        self._vatb_name_tip.text = text if shown != text else ""
 
     def on_settings_changed(self, event=None):
         labels = {d.label: d.key for d in DOC_TYPES.values()}
