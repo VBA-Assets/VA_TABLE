@@ -47,6 +47,7 @@ class RibbonGroup(ttk.Frame):
         self._grown = {}          # grow のボタン → {大きいか: (スタイル, アイコンの指定)}
         self.expanded = False     # grow のボタンを大きくしているか
         self.widths = None        # {大きいか: 組の幅}。ボタンを足したら測り直す（Ribbon.reflow）
+        self._small_height = None  # 小さいボタンの高さ（大きいボタンのある組の行の高さ。_place）
 
     def _images(self, text, icon, large):
         """ボタンのアイコンの指定。icon を省けば、ボタンの字（改行を除く）から BUTTON_ICONS で引く。"""
@@ -155,6 +156,22 @@ class RibbonGroup(ttk.Frame):
                     stack(rest)
         if carry:
             stack(carry)
+        # 大きいボタンのある組は、行の高さを小さいボタンの高さにそろえる。大きいボタンは3行に伸ばして置くので、行が
+        # 低い組では大きいボタンが低くなり、アイコンと字が上下の中央に置かれるため、組ごとに上下の位置がずれる
+        # （VA Document で、［開く］［保存］が［見出し］［表］［画像］より上に出ていた。2026-12-07 班長指摘。シリーズの
+        # ほかのツールも同じ日に同じ形に直した）。大きいボタンのない組（チェックを積んだ組など）の行は変えない。
+        # 高さは、小さいボタンを1つ作って測る（小さいボタンのない組でもそろうように）
+        height = 0
+        if any(str(w.cget("style")) == f"{self.prefix}Large.TButton"
+               for _, w, _ in self._items if isinstance(w, ttk.Button)):
+            if self._small_height is None:
+                probe = ttk.Button(self.body, text="字", style=f"{self.prefix}.TButton",
+                                   **self._images("字", "save", False))
+                self._small_height = probe.winfo_reqheight()
+                probe.destroy()
+            height = self._small_height
+        for row in range(ROWS):
+            self.body.rowconfigure(row, minsize=height)
 
 
 class Ribbon(ttk.Frame):
