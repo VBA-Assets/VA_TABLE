@@ -9,7 +9,7 @@ from openpyxl.styles import Alignment, Border, Font, Side
 from openpyxl.utils.datetime import WINDOWS_EPOCH
 
 from va_table import excelformat, marks
-from va_table.book import DOUBLE, THICK, THIN
+from va_table.sheet_lines import DOUBLE, THICK, THIN
 from va_table.session import Session
 from va_table.tablefile import TableFileError
 
@@ -236,7 +236,7 @@ def test_numbers_are_not_wrapped(cfg, tmp_path):
 
 def test_diagonals(cfg, tmp_path):
     """Excel の斜線は、向きごとに取り込む（両方なら×。結合したセルなら、その範囲の全体に。2026-12-05 班長指示）。"""
-    from va_table.book import DIAG_DOWN, DIAG_UP
+    from va_table.sheet_lines import DIAG_DOWN, DIAG_UP
     wb = openpyxl.Workbook()
     ws = wb.active
     thin = Side(style="thin")
@@ -256,3 +256,17 @@ def test_diagonals(cfg, tmp_path):
                                           (1, 3, 2, 4, DIAG_UP), (4, 1, 4, 1, DIAG_DOWN), (6, 2, 6, 2, DIAG_DOWN),
                                           (6, 2, 6, 2, DIAG_UP)]
     assert not any("斜線" in m for m in r.messages)
+
+
+def test_vertical_alignment(cfg, tmp_path):
+    """上下の配置は、決めてあるものだけを取り込む（決めていないセルは既定の上）。"""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for col, vertical in enumerate((None, "top", "center", "bottom"), 1):
+        ws.cell(1, col, "架空").alignment = Alignment(vertical=vertical)
+    path = tmp_path / "a.xlsx"
+    wb.save(path)
+    s = Session(cfg)
+    s.open_excel(path)
+    sh = s.book.sheets[0]
+    assert [sh.text(0, c) for c in range(4)] == ["架空", "架空", ":|: 架空", ":_: 架空"]

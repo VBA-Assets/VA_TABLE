@@ -6,17 +6,16 @@
 ・行・列の境目の画素（Grid._positions）と、画面の書体の字の幅（Grid._advance）は、覚えて使う。
 ・続きの字は、PDF の位置と RUN_TOLERANCE 画素より離れない間は、1つの部品にまとめて描く（_put_chars。1字ずつの部品だと、
   送るたびの描き直しが遅い）。
-・図は、表の全体を描き直すときに、すべてを描く（行ごとには描き直さない。図は字の下に敷く）。倍率に合わせて縮めた画像は覚えて
-  おき、同じ大きさなら作り直さない（_image_photo）。
+・図は、写真を出さず、セルの字の記号（[IMAGE 3]）のまま出す（VA Document のエディターと同じ。2026-12-13 班長指示。図そのものは
+  プレビューで見る）。
 """
-import io
-
 from . import filtering, marks, theme
-from .book import THIN, col_name
+from .cells import col_name
+from .sheet_lines import THIN
 from .fonts import Measure, default_fonts
 from .lines import LINE_STYLES, offset_path, segments
 from .pseudonym import TOKEN_RE
-from .textlayout import ASCENT, CELL_PADDING, LINE_GAP, layout_text, wrap_atoms
+from .textlayout import ASCENT, CELL_PADDING, LINE_GAP, layout_text, text_lines, wrap_atoms
 
 # 見た目の値（画面だけ。PDF には関係しない）
 GRID_LINE = "#e1e1e1"           # セルの境目の薄い線（PDF には出ない）
@@ -27,7 +26,7 @@ CHANGED_MARK = theme.ACCENT     # AI の回答で変わったセルの印（右�
 RAW_MIN_SCALE = 0.55            # ［マークダウン］でセルに収まらない字は、この倍率まで小さくする
 DRAW_MARGIN_ROWS = 20           # 字を描くのは、見えている行と、その上下この行数まで（大きい表でも重くならないように）
 RUN_TOLERANCE = 1.0             # 字をまとめて描くとき、PDF の組み方の位置から離れてよい画素
-MISSING_IMAGE = "#a0a0a0"       # データのない図の枠（PDF なしで開いたときなど）
+IMAGE_FRAME = "#a0a0a0"         # 図の範囲の枠（2つ以上のセルにまたがるとき）
 
 
 class TkMeasure:
@@ -59,6 +58,11 @@ class _Placed:
 
     def __init__(self, ch, x, y, w, i):
         self.ch, self.x, self.y, self.w, self.i = ch, x, y, w, i
+
+
+def _token_positions(text, registered):
+    """字のうち、仮名化した語の記号（registered にあるもの）の字の位置（0 から）。地の色を付ける所。"""
+    return {i for m in TOKEN_RE.finditer(text) if m.group(0) in registered for i in range(m.start(), m.end())}
 
 
 class GridDraw:
@@ -147,7 +151,7 @@ class GridDraw:
         for r in range(s.rows + 1):
             y = self.cy(r)
             b.create_line(0, y, w, y, fill=GRID_LINE, tags="gridline")
-        self._draw_images()
+        self._draw_image_frames()
         first, last = self._rows_to_draw()
         self._drawn_rows = (first, last)
         self._draw_rows(range(first, last + 1))
@@ -155,36 +159,40 @@ class GridDraw:
         self._draw_selection()
         b.tag_raise("filterbtn")
 
-    def _draw_images(self):
-        """図を描く（字・罫線の下。PDF と同じく、範囲の全体に縦横の比を保って収め、中央に置く）。データのない図は、範囲に灰色の
-        枠と対角線を描く。"""
-        s, b = self.sheet, self.body
-        pictures = self.host.session.images
-        photos = {}
-        for d in s.images:
-            pic = pictures.get(d[4])
-            if pic is None:
-                x0, y0, x1, y1 = self._range_px(*d[:4])
-                b.create_rectangle(x0 + 2, y0 + 2, x1 - 2, y1 - 2, outline=MISSING_IMAGE, tags="image")
-                b.create_line(x0 + 2, y0 + 2, x1 - 2, y1 - 2, fill=MISSING_IMAGE, tags="image")
-                b.create_line(x0 + 2, y1 - 2, x1 - 2, y0 + 2, fill=MISSING_IMAGE, tags="image")
-                continue
-            x0, y0, x1, y1 = (v * self.px_mm for v in s.image_box(d, *pic.size))
-            size = (max(1, round(x1 - x0)), max(1, round(y1 - y0)))
-            photo = self._image_photo(d[4], pic, size)
-            photos[(d[4], size)] = photo
-            b.create_image(round(x0), round(y0), image=photo, anchor="nw", tags="image")
-        self._photos = photos           # 描いている図だけを覚える（Tk の画像は、参照がなくなると消える）
+    def _draw_image_frames(self):
+        """2つ以上のセルにまたがる図に、どこまでが図の範囲かが分かるように、灰色の細い枠を描く（図の記号は、セルの字として描く）。"""
+        for r1, c1, r2, c2, _ in self.sheet.images:
+            if (r1, c1) != (r2, c2):
+                x0, y0, x1, y1 = self._range_px(r1, c1, r2, c2)
+                self.body.create_rectangle(x0 + 2, y0 + 2, x1 - 2, y1 - 2, outline=IMAGE_FRAME, tags="image")
 
-    def _image_photo(self, number, pic, size):
-        """図を size（画素）に縮めた Tk の画像。同じ図・同じ大きさは、前に作ったものを使う。"""
-        old = self._photos.get((number, size))
-        if old is not None:
-            return old
-        from PIL import Image, ImageTk
-        with Image.open(io.BytesIO(pic.data)) as im:
-            small = im.convert("RGB").resize(size, Image.LANCZOS)
-        return ImageTk.PhotoImage(small, master=self.body)
+    def _room(self, r, c, text, box, lines, size):
+        """字を置く箱。図の範囲が2つ以上の行にまたがるセルで、字が2行以上になるときは、1行目の位置を変えずに、範囲の下の端まで
+        下へ広げる（「文字<改行>[IMAGE 1]{3行2列}」が、1つの行の高さに押し込まれて読めなくならないように）。"""
+        last = self.sheet.text_end(r, c, text)[0]
+        if lines < 2 or last == r:
+            return box
+        x0, y0, x1, y1 = box
+        return x0, y0, x1, min(y1 + (lines - 1) * size * LINE_GAP, self.cell_px(last, c)[3])
+
+    def _layout_cell(self, r, c, text, box, size, padding, wrap):
+        """［書式付き］のセルの字を組む。図の記号（[IMAGE 1]）は、VA Document のエディターと同じく、字として出す（PDF には出ない）。
+        記号の分だけ字が長くなって入らないときは、入るまで字を小さくする（PDF と同じ字の大きさでは、記号が切れて読めないため）。"""
+        width_of = lambda g: self._advance(g.ch, g.size, g.bold)
+        has_image = bool(marks.find_images(text))
+        smallest = max(6.0, size * RAW_MIN_SCALE)
+        cell = box
+        while True:
+            if has_image:
+                body, width = marks.split_lead(text).body, max(cell[2] - cell[0] - 2 * padding, size)
+                lines = len(text_lines(body, width, size, self._measure, wrap, images=True))
+                box = self._room(r, c, text, cell, lines, size)
+            glyphs = layout_text(text, box, size, padding, self._measure, wrap=wrap, images=True)
+            shown = glyphs if wrap else self._clip(r, c, glyphs, width_of)
+            if not has_image or size <= smallest or (
+                    len(shown) == len(glyphs) and lines * size * LINE_GAP <= box[3] - box[1] + 1):
+                return shown
+            size = max(smallest, size * 0.9)
 
     def _visible_rows(self):
         """表に見えている (始めの行, 終わりの行)。画面に出る前は、画面の高さの分とする。"""
@@ -218,11 +226,11 @@ class GridDraw:
 
     def _draw_rows(self, rows):
         """rows の行の字を描く（行ごとのタグを付け、送ったときに行ごとに消せるようにする）。"""
-        s, b = self.sheet, self.body
+        s = self.sheet
         size = self.cell_font_px()
         padding = CELL_PADDING * self.px_pt
         registered = {e.token for e in self.host.session.dictionary.entries.values()}
-        show_marks = self.host.show_marks()
+        draw = self._draw_raw if self.host.show_marks() else self._draw_formatted
         for r in rows:
             if r in s.hidden:
                 continue
@@ -233,36 +241,28 @@ class GridDraw:
                 text = s.cells.get((r, c))
                 if text is None:
                     continue
-                box = cell_box = self.cell_px(r, c)
-                wrap = (r, c) in s.wrap
-                if show_marks:
-                    self._draw_raw(r, c, text, box, size, padding, registered, wrap)
-                    self._draw_changed_mark(r, c, cell_box)
-                    continue
-                glyphs = layout_text(text, box, size, padding, self._measure, wrap=wrap)
-                if not wrap:
-                    glyphs = self._clip(r, c, glyphs, lambda g: self._advance(g.ch, g.size, g.bold))
-                flat = marks.plain(text)
-                tokens = set()
-                for m in TOKEN_RE.finditer(flat):
-                    if m.group(0) in registered:
-                        tokens.update(range(m.start(), m.end()))
-                chars = []
-                for g in glyphs:
-                    ascent, linespace = self._metrics(g.size, g.bold)
-                    x, top = g.x, g.y - ascent
-                    if g.index in tokens or g.highlight:
-                        b.create_rectangle(x, top, x + self._advance(g.ch, g.size, g.bold), top + linespace, outline="",
-                                           fill=theme.HIGHLIGHT_BG if g.highlight else theme.REGISTERED_BG,
-                                           tags=self._row_tags)
-                    chars.append((x, top, g.ch, g.size, g.bold, theme.TEXT))
-                    if g.dots and not g.ch.isspace():
-                        rad = max(1.0, g.size * 0.07)
-                        cx, cy = x + self._advance(g.ch, g.size, g.bold) / 2, top - rad * 1.2
-                        b.create_oval(cx - rad, cy - rad, cx + rad, cy + rad, fill=theme.TEXT, outline="",
-                                      tags=self._row_tags)
-                self._put_chars(chars)
-                self._draw_changed_mark(r, c, cell_box)
+                box = self.cell_px(r, c)
+                draw(r, c, text, box, size, padding, registered, (r, c) in s.wrap)
+                self._draw_changed_mark(r, c, box)
+
+    def _draw_formatted(self, r, c, text, box, size, padding, registered, wrap):
+        """［書式付き］を出しているとき：セルの字を、仕上がりの形（書式を当てた形）で描く。"""
+        b = self.body
+        glyphs = self._layout_cell(r, c, text, box, size, padding, wrap)
+        tokens = _token_positions(marks.plain(text, images=True), registered)
+        chars = []
+        for g in glyphs:
+            ascent, linespace = self._metrics(g.size, g.bold)
+            x, top = g.x, g.y - ascent
+            if g.index in tokens or g.highlight:
+                b.create_rectangle(x, top, x + self._advance(g.ch, g.size, g.bold), top + linespace, outline="",
+                                   fill=theme.HIGHLIGHT_BG if g.highlight else theme.REGISTERED_BG, tags=self._row_tags)
+            chars.append((x, top, g.ch, g.size, g.bold, theme.ACCENT if g.image else theme.TEXT))
+            if g.dots and not g.ch.isspace():
+                rad = max(1.0, g.size * 0.07)
+                cx, cy = x + self._advance(g.ch, g.size, g.bold) / 2, top - rad * 1.2
+                b.create_oval(cx - rad, cy - rad, cx + rad, cy + rad, fill=theme.TEXT, outline="", tags=self._row_tags)
+        self._put_chars(chars)
 
     def filter_button_box(self, c):
         """見出しの行の c 列の▼の箱（Canvas の画素）。セルの右下。"""
@@ -318,14 +318,13 @@ class GridDraw:
         return lines
 
     def _raw_place(self, lines, box, size, padding):
-        """行を、セルの左に寄せ、上下の中央に置く。"""
-        x0, y0, x1, y1 = box
+        """行を、セルの左・上に寄せて置く（配置の記号のないセルの、仕上がりと同じ位置）。"""
+        x0, y0, _, _ = box
         ascent = self._metrics(size)[0]
         step = size * LINE_GAP
-        top = y0 + (y1 - y0 - step * len(lines)) / 2
         placed = []
         for k, line in enumerate(lines):
-            y = top + step * k + (step - size) / 2 + size * ASCENT - ascent
+            y = y0 + step * k + (step - size) / 2 + size * ASCENT - ascent
             x = x0 + padding
             for w, chars, _ in line:
                 ch, _, i = chars[0]
@@ -334,7 +333,7 @@ class GridDraw:
         return placed
 
     def _draw_raw(self, r, c, text, box, size, padding, registered, wrap):
-        """［マークダウン］を出しているとき：セルの字を記号付きのまま、左に寄せて組み、記号の字を青く出す（VA Document のエディターと
+        """［構文］を出しているとき：セルの字を記号付きのまま、左・上に寄せて組み、記号の字を青く出す（VA Document のエディターと
         同じ色。2026-11-28 班長決定）。配置・太字などの書式は当てない（記号で読む）。仮名化した語の記号の地は薄い緑。
 
         字は、必ずセルの中に収める。記号の分だけ字が長くなるので、そのまま組むと、折り返した行が上下のセルに重なり、折り返さない
@@ -342,10 +341,11 @@ class GridDraw:
         セルの幅で折り返し、収まるまで字を小さくする。いちばん小さくしても収まらないときは、入る行だけを出し、終わりに「…」を
         付ける。"""
         b = self.body
-        x0, y0, x1, y1 = box
-        height = y1 - y0
-        fits = lambda lines, s: len(lines) * s * LINE_GAP <= height + 1
+        cell = box
+        x0, _, x1, _ = box
+        fits = lambda lines, s: len(lines) * s * LINE_GAP <= box[3] - box[1] + 1
         lines = self._raw_lines(text, size, max(x1 - x0 - 2 * padding, size) if wrap else None)
+        box = self._room(r, c, text, cell, len(lines), size)
         placed = self._raw_place(lines, box, size, padding)
         if not wrap:
             placed = self._clip(r, c, placed, lambda g: g.w)
@@ -354,21 +354,19 @@ class GridDraw:
             smallest = max(6.0, size * RAW_MIN_SCALE)
             while True:
                 lines = self._raw_lines(text, size, max(x1 - x0 - 2 * padding, size))
+                box = self._room(r, c, text, cell, len(lines), size)
                 if fits(lines, size) or size <= smallest:
                     break
                 size = max(smallest, size * 0.9)
             if not fits(lines, size):
-                keep = max(1, int((height + 1) // (size * LINE_GAP)))
+                keep = max(1, int((box[3] - box[1] + 1) // (size * LINE_GAP)))
                 cut, lines = len(lines) > keep, lines[:keep]
             placed = self._raw_place(lines, box, size, padding)
         mark_at = marks.mark_positions(text)
         if cut and placed:
             placed[-1].ch, placed[-1].i = "…", -1
             mark_at = mark_at | {-1}
-        tokens = set()
-        for m in TOKEN_RE.finditer(text):
-            if m.group(0) in registered:
-                tokens.update(range(m.start(), m.end()))
+        tokens = _token_positions(text, registered)
         linespace = self._metrics(size)[1]
         chars = []
         for g in placed:
@@ -463,8 +461,17 @@ class GridDraw:
         b.tag_lower("selfill")
         b.tag_lower("curline")
         if self.connector is not None:
+            self._draw_cut()
             return
         for box in ranges[:-1]:             # Ctrl で足す前に選んでいた範囲は、細い枠
             b.create_rectangle(*self._range_px(*box), outline=theme.ACCENT, width=1, tags="sel")
         r1, c1, r2, c2 = self.selection()
         b.create_rectangle(*self._range_px(r1, c1, r2, c2), outline=theme.ACCENT, width=2, tags="sel")
+        self._draw_cut()
+
+    def _draw_cut(self):
+        """切り取った範囲（貼り付けるまで）を、Excel と同じく破線の枠で示す。選んだ範囲の枠と重なっても破線に見えるよう、白の上に描く。"""
+        if self.cut is not None and self.cut[0] is self.sheet:
+            box = self._range_px(*self.cut[1])
+            self.body.create_rectangle(*box, outline=theme.FIELD_BG, width=2, tags="sel")
+            self.body.create_rectangle(*box, outline=theme.ACCENT, width=2, dash=(6, 4), tags="sel")

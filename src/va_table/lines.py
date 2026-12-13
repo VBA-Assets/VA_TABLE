@@ -1,5 +1,5 @@
 """罫線とコネクタの線の形（PDF と画面で共通）。"""
-from .book import DOTTED, DOUBLE, THICK, THIN
+from .sheet_lines import DOTTED, DOUBLE, THICK, THIN
 
 
 # 線の種類 → (太さ, 点線の間隔〔なければ None〕, 二重線か)。罫線とコネクタで共通。細線・点線は VAコネクトと同じ 0.75pt

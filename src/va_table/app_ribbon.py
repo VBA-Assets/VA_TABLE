@@ -3,7 +3,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import marks, theme
-from .book import BORDER_COMMANDS, DOWN, LINE_KINDS, RIGHT, THIN
+from .sheet_lines import BORDER_COMMANDS, DOWN, LINE_KINDS, RIGHT, THIN
 from .doctypes import DOC_TYPES, ORIENTATION_LABELS, PAGE_NUMBER_LABELS
 from .ribbon import Ribbon, labeled_rows
 
@@ -73,7 +73,9 @@ class RibbonMixin:
 
     def _ribbon_format(self, rb):
         """リボンの「書式」。"""
-        # 書式：［太字］［傍点］［均等割付］、［インデント］［中央］［右］、［表題］［ヘッダー］［フッター］。表のセルではなく
+        # 書式：［太字］［傍点］［均等割付］、［インデント］と左右・上下の配置の一覧、［表題］［ヘッダー］［フッター］。配置は、
+        # ［左］［中央］［右］と［上］［中央］［下］を、それぞれ1つのドロップダウンリストにまとめる（2026-12-13 班長指示「コマンドボタンが
+        # 増えるので」。それまでは［中央］［右］のボタン）。一覧には今のセルの配置を出す。既定は左・上。表のセルではなく
         # シートごとの字（表題・ヘッダー・フッター）を、1つの列にまとめる（2026-11-29 班長指示「表題とインデントの位置を
         # 入れ替える」）
         g = rb.group("書式")
@@ -81,8 +83,13 @@ class RibbonMixin:
         g.small("傍点", lambda: self.on_wrap("*"))
         g.small("均等割付", self.on_distribute)
         g.small("インデント", self.on_indent)
-        for label, mark in (("中央", marks.CENTER), ("右", marks.RIGHT)):
-            g.small(label, lambda m=mark: self.on_align(m))
+        self.align_var, self.valign_var = tk.StringVar(value=marks.LEFT), tk.StringVar(value=marks.TOP)
+        self.align_button = self._icon_list(g.body, self.align_var, self.ALIGNS, "左右の配置", 4,
+                                            lambda: self.on_align(self.align_var.get()))
+        self.valign_button = self._icon_list(g.body, self.valign_var, self.VALIGNS, "上下の配置", 4,
+                                             lambda: self.on_align(self.valign_var.get(), "valign"))
+        g.stack(self.align_button)
+        g.stack(self.valign_button)
         g.small("表題", self.on_title)
         g.small("ヘッダー", lambda: self.on_area("header"))
         g.small("フッター", lambda: self.on_area("footer"))
@@ -146,10 +153,12 @@ class RibbonMixin:
         # 亡くなった人の箱の×と斜線は、この組ではなく、［罫線］のメニューで引く（2026-12-05 班長指示）。右の列の［手前で曲げる］の
         # 下の［×を付ける］（チェック）は、引く線の中央に×を付けるかを決める（離婚した夫婦の線の印。同日 班長指示。はじめは、
         # 選んだ線に×を付けるボタンにしたが、線を引くときに選べるチェックボックスに改めた）。線を引くたびに外す（同日 班長指示。
-        # table_ops.on_connect）
+        # line_ops.on_connect）
         g = rb.group("コネクタ")
         self.line_kind = tk.StringVar(value=THIN)
-        self.line_kind_button = self._line_kind_list(g.body)
+        self.line_kind_button = self._icon_list(
+            g.body, self.line_kind, [(kind, kind, self.LINE_ICONS[kind]) for kind in LINE_KINDS], "線の種類", 7,
+            self.on_line_kind)
         g.stack(self.line_kind_button)
         g.small("右へ引く", lambda: self.on_connect(RIGHT))
         g.small("下へ引く", lambda: self.on_connect(DOWN))
@@ -204,6 +213,11 @@ class RibbonMixin:
 
     # 線の種類 → 見本のアイコン（drawn_icons.py）
     LINE_ICONS = {"細線": "line_thin", "点線": "line_dotted", "太線": "line_thick", "二重線": "line_double"}
+    # 配置の一覧：(名前, セルの字の先頭の記号, アイコン)。既定の左・上の記号は、字には書かない（marks.join_lead）。メニューの値を空にすると、Tk が
+    # 項目の名前を値にするので、空にしない
+    ALIGNS = (("左", marks.LEFT, "text_align_left"), ("中央", marks.CENTER, "text_align_center"),
+              ("右", marks.RIGHT, "text_align_right"))
+    VALIGNS = (("上", marks.TOP, "valign_top"), ("中央", marks.MIDDLE, "valign_middle"), ("下", marks.BOTTOM, "valign_bottom"))
 
     def _icon(self, name, disabled=False):
         """アイコンの画像（作れなければ None。字だけで使える）。"""
@@ -214,21 +228,25 @@ class RibbonMixin:
         except Exception:
             return None
 
-    def _line_kind_list(self, parent):
-        """コネクタの［線の種類］の一覧。項目ごとに線の見本のアイコンを付ける（ttk の選択欄は、一覧に絵を出せないので、
-        メニューを開くボタンにする。2026-11-28 班長指示）。選んでいる種類の見本と名前を、ボタンに出す。"""
-        button = ttk.Menubutton(parent, style="LineKind.TMenubutton", width=7)
+    def _icon_list(self, parent, variable, choices, tip, width, command):
+        """項目ごとにアイコンの付いたドロップダウンリスト（コネクタの［線の種類］と、配置）。choices は (名前, variable の値,
+        アイコン) の並び、tip は説明文の名前（tooltip.TIPS）。ttk の選択欄は、一覧に絵を出せないので、メニューを開くボタンにする
+        （2026-11-28 班長指示）。選んでいる項目のアイコンと名前を、ボタンに出す。"""
+        button = ttk.Menubutton(parent, style="IconList.TMenubutton", width=width)
+        button.tip_key = tip
         menu = tk.Menu(button, tearoff=False)
-        for kind in LINE_KINDS:
-            image = self._icon(self.LINE_ICONS[kind])
-            menu.add_radiobutton(label=kind, value=kind, variable=self.line_kind, command=self.on_line_kind,
-                                 **({"image": image, "compound": "left"} if image else {}))
+
+        def picture(icon):
+            image = self._icon(icon)
+            return {"image": image, "compound": "left"} if image else {}
+        for label, value, icon in choices:
+            menu.add_radiobutton(label=label, value=value, variable=variable, command=command, **picture(icon))
         button.configure(menu=menu)
 
         def show(*_):
-            image = self._icon(self.LINE_ICONS.get(self.line_kind.get(), "line_thin"))
-            button.configure(text=self.line_kind.get(), **({"image": image, "compound": "left"} if image else {}))
-        self.line_kind.trace_add("write", show)
+            label, _, icon = next((c for c in choices if c[1] == variable.get()), choices[0])
+            button.configure(text=label, **picture(icon))
+        variable.trace_add("write", show)
         show()
         return button
 

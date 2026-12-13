@@ -182,10 +182,10 @@ def apply_theme(root):
     # 囲みの枠（「AI 連携」の組・印刷プレビューのページ。1画素の灰色。内側の線は地と同じ白にして、枠を1本に見せる）
     style.configure("Border.TFrame", background=FIELD_BG, borderwidth=1, relief="solid", bordercolor=BORDER,
                     lightcolor=FIELD_BG, darkcolor=FIELD_BG)
-    # コネクタの［線の種類］の一覧（メニューを開くボタン。選択欄と同じ白い地と灰色の枠にし、重ねると淡い青。VA Table で足した）
-    style.configure("LineKind.TMenubutton", background=FIELD_BG, bordercolor=BORDER, lightcolor=FIELD_BG,
+    # アイコン付きの一覧：コネクタの［線の種類］と、配置（メニューを開くボタン。選択欄と同じ白い地と灰色の枠にし、重ねると淡い青。VA Table で足した）
+    style.configure("IconList.TMenubutton", background=FIELD_BG, bordercolor=BORDER, lightcolor=FIELD_BG,
                     darkcolor=FIELD_BG, arrowcolor=TEXT, padding=(4, 1), relief="solid")
-    style.map("LineKind.TMenubutton", background=[("active", HOVER_BG)], lightcolor=[("active", HOVER_BG)],
+    style.map("IconList.TMenubutton", background=[("active", HOVER_BG)], lightcolor=[("active", HOVER_BG)],
               darkcolor=[("active", HOVER_BG)], bordercolor=[("active", ACCENT), ("focus", ACCENT)])
 
     style.configure("Note.TLabel", foreground=NOTE)

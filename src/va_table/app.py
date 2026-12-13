@@ -5,7 +5,8 @@
 ・表は常に仮名（記号）で表示し、実名はプレビューで見る（VA Document と同じ）。
 ・プレビューは、組んだ PDF（メモリの中で作る）の、今のシートのページを画像にして表示する。表を一時ファイルに書かない。
 ・部品（mixin）を混ぜて使う：リボン（app_ribbon.py）、プレビュー（preview.py）、ヘルプと診断情報（help_ops.py）、
-  表の操作（table_ops.py）、ファイルの操作（file_ops.py）、AI 連携（ai_ops.py）。
+  表の操作（table_ops.py・format_ops.py・copy_ops.py・filter_ops.py・line_ops.py・image_ops.py）、
+  ファイルの操作（file_ops.py）、AI 連携（ai_ops.py）。
 ・外部と通信しない。クリップボードは、利用者が操作したときだけ使う。
 """
 import os
@@ -18,18 +19,22 @@ from tkinter import font as tkfont, messagebox, ttk
 from . import APP_NAME, APP_USER_MODEL_ID, FILE_STEM, config, diagnostics, marks, printing, theme, tooltip, vatb
 from .ai_ops import AiMixin
 from .app_ribbon import RibbonMixin
-from .book import MAX_FONT_SIZE, MAX_PAGES, MIN_FONT_SIZE, range_address
+from .book import MAX_FONT_SIZE, MAX_PAGES, MIN_FONT_SIZE
+from .cells import range_address
+from .copy_ops import CopyMixin
 from .dialogs import OptionsDialog
 from .doctypes import DOC_TYPES, ORIENTATION_LABELS, PAGE_NUMBER_LABELS
 from .fields import format_number, parse_number
 from .file_ops import FileMixin
+from .filter_ops import FilterMixin
 from .find_dialog import FindDialog
+from .format_ops import FormatMixin
 from .grid import Grid, ranges_label
 from .help_ops import HelpMixin
-from .layout import page_plan
-from .line_ops import LineMixin
 from .icons import IconSet
 from .image_ops import ImageMixin
+from .layout import page_plan
+from .line_ops import LineMixin
 from .preview import PREVIEW_DEFAULT_WIDTH, PreviewMixin
 from .session import Session
 from .table_ops import TableMixin
@@ -37,7 +42,6 @@ from .table_ops import TableMixin
 NEW_NAME = "新しい文書"
 SHEETS_WIDTH = 150
 TABLE_MIN_WIDTH = 420
-
 
 
 def _on_screen(geometry):
@@ -65,7 +69,8 @@ def window_icon_path():
     return base / "assets" / f"{FILE_STEM}.ico"
 
 
-class MainWindow(RibbonMixin, PreviewMixin, HelpMixin, TableMixin, LineMixin, ImageMixin, FileMixin, AiMixin, tk.Tk):
+class MainWindow(RibbonMixin, PreviewMixin, HelpMixin, TableMixin, FormatMixin, CopyMixin, FilterMixin, LineMixin,
+                 ImageMixin, FileMixin, AiMixin, tk.Tk):
     def __init__(self, cfg=None, open_path=None):
         super().__init__()
         self.errors = diagnostics.ErrorLog()
@@ -151,14 +156,14 @@ class MainWindow(RibbonMixin, PreviewMixin, HelpMixin, TableMixin, LineMixin, Im
         key("f", lambda: self.on_find(False))
         key("h", lambda: self.on_find(True))
         key("b", lambda: self.on_wrap("**"))
-        key("e", lambda: self.on_align(marks.CENTER))
-        key("r", lambda: self.on_align(marks.RIGHT))
         key("i", self.on_indent)
         key("z", self.on_undo, on_text=False)
         key("y", self.on_redo, on_text=False)
         key("c", self.on_copy_cells, on_text=False)
         key("x", lambda: self.on_copy_cells(cut=True), on_text=False)
         key("v", self.on_paste_cells, on_text=False)
+        key("d", lambda: self.on_fill("row"), on_text=False)
+        key("r", lambda: self.on_fill("col"), on_text=False)     # Excel と同じ（右揃えのキーにしない。2026-12-13 班長指示）
         key("a", self.grid.select_all, on_text=False)
         for k in ("h", "H"):
             self.bind(f"<Control-Alt-Key-{k}>", lambda e: (self.on_highlight(), "break")[1])
@@ -313,7 +318,7 @@ class MainWindow(RibbonMixin, PreviewMixin, HelpMixin, TableMixin, LineMixin, Im
         return "break"
 
     def show_marks(self):
-        """表のセルの字を記号付きで出しているか（［表示］の［マークダウン］。grid.Grid が使う）。"""
+        """表のセルの字を記号付きで出しているか（テーブルの上の［構文］。grid.Grid が使う）。"""
         own = self.__dict__
         return bool(own["marks_var"].get()) if "marks_var" in own else self.cfg.show_marks
 
@@ -454,13 +459,29 @@ class MainWindow(RibbonMixin, PreviewMixin, HelpMixin, TableMixin, LineMixin, Im
             self.line_kind.set(self.current_sheet.connectors[g.connector].kind)
 
     def editing_changed(self, editing):
-        pass
+        if not editing:             # 入力欄で変えた配置を取り消した（Esc）ときに、セルの配置に戻す
+            self._show_alignment()
+
+    def _show_alignment(self, text=None):
+        """「書式」の左右・上下の配置の一覧に、今のセル（text があれば、その字）の配置を出す。今のセルが空なら、選んだ範囲
+        （図の範囲も）の最初の、字か図のあるセルの配置を出す（行・列・表の全体を選んだとき、今のセルは空のことが多いため）。"""
+        if text is None:
+            s, g = self.current_sheet, self.grid
+            text = s.text(*g.cursor)
+            if not marks.split_lead(text).body:
+                text = next((s.text(*k) for k in self.lead_cells() if marks.split_lead(s.text(*k)).body), text)
+        align, valign = marks.alignment(text)
+        for var, value in ((self.align_var, align), (self.valign_var, valign)):
+            if var.get() != value:          # セルを移るたびに一覧のボタンを描き直さない
+                var.set(value)
 
     def _show_cell_info(self):
         """表の上に、選んだセルの番地と字（記号入り）を出す。コネクタを選んでいれば、その線のこと。リボンの
-        ［文字列を折り返す］にも、今のセルの設定を出す（選んだとき・変えたとき・元に戻したとき）。"""
+        ［文字列を折り返す］と配置の一覧にも、今のセルの設定を出す（選んだとき・変えたとき・元に戻したとき）。"""
         g, s = self.grid, self.current_sheet
         self.wrap_var.set(g.cursor in s.wrap)
+        if g.editor is None:
+            self._show_alignment()
         if g.connector is not None and g.connector < len(s.connectors):
             k = s.connectors[g.connector]
             text = (f"線：{range_address(*k.start)} から {range_address(*k.end)} へ（{k.direction}・"

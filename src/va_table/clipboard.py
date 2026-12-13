@@ -1,8 +1,8 @@
 """クリップボードを読む所（2026-12-06 のリファクタリング。それまでは images・table_ops・ai_ops に分かれていた）。
 VA Document の clipboard.py から写した。違いは、HTML を読む関数（html）を除いたこと（VA Table は書式を貼らない）と、
-説明の字（貼り方は table_ops・image_ops）だけで、ほかは変えない（直すときは、VA Document の同じ部品との違いを確かめる）。
+説明の字（貼り方は copy_ops・image_ops）だけで、ほかは変えない（直すときは、VA Document の同じ部品との違いを確かめる）。
 
-貼り付けで、クリップボードの何を先に見るかの決まり（peek が判定する。貼り方は table_ops.on_paste_cells・image_ops.paste_picture）：
+貼り付けで、クリップボードの何を先に見るかの決まり（peek が判定する。貼り方は copy_ops.on_paste_cells・image_ops.paste_picture）：
 1 エクスプローラーでコピーしたファイル（CF_HDROP）：画像のファイルなら図として入れ、画像でないファイルなら何も貼らずに
   知らせる。Windows の Tk（8.6.15）はファイルのコピーをパスの字として返すが、パスは字として貼らない（パスに利用者の名前
   などが入る。字を先に見ていたため、画像ファイルをコピーして Ctrl+V を押すとパスが入った。2026-12-06 班長指摘）。

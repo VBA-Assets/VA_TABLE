@@ -3,7 +3,8 @@ from tkinter import messagebox
 from types import SimpleNamespace
 
 from va_table import marks, vatb
-from va_table.book import BORDER_COMMANDS, DEFAULT_ROW_MM, DOWN, MM, RIGHT
+from va_table.book import DEFAULT_ROW_MM, MM
+from va_table.sheet_lines import BORDER_ALL, BORDER_COMMANDS, DOWN, RIGHT
 
 
 def test_edit_cell_and_undo(app):
@@ -933,7 +934,7 @@ def test_register_many_cells(app, monkeypatch):
 def test_filter_button_and_hidden_rows(app, monkeypatch):
     """見出しの行に▼を出し、絞り込んだ行は画面で隠す（矢印・選択・コピー・貼り付けは飛ばす）。行の挿入は断り、並べ替えは
     Ctrl+Z で戻せる。"""
-    from va_table import table_ops
+    from va_table import filter_ops, table_ops
     g, sh = app.grid, app.current_sheet
     for r, (a, b) in enumerate((("種類", "金額"), ("預金", "300"), ("土地", "100"), ("預金", "200"))):
         sh.set_text(r, 0, a)
@@ -950,7 +951,7 @@ def test_filter_button_and_hidden_rows(app, monkeypatch):
         def __init__(self, *args):
             self.result = Choose.answer
 
-    monkeypatch.setattr(table_ops, "FilterDialog", Choose)
+    monkeypatch.setattr(filter_ops, "FilterDialog", Choose)
     x0, y0, x1, y1 = g.filter_button_box(0)
     assert g._hit_filter_button((x0 + x1) / 2, (y0 + y1) / 2) == 0
     app.on_filter_button(0)
@@ -1002,7 +1003,7 @@ def test_filter_button_and_hidden_rows(app, monkeypatch):
 
 def test_filter_is_kept_by_undo_and_dropped_without_button(app, monkeypatch):
     """「元に戻す」はフィルタを変えない（仮名化を戻しても、同じ行を見せる）。▼がなくなれば、フィルタを解除して全部の行を出す。"""
-    from va_table import table_ops
+    from va_table import filter_ops
     g, sh = app.grid, app.current_sheet
     for r, row in enumerate((("種類", "金額"), ("預金", "1"), ("土地", "2"), ("預金", "3"))):
         for c, text in enumerate(row):
@@ -1014,7 +1015,7 @@ def test_filter_is_kept_by_undo_and_dropped_without_button(app, monkeypatch):
         def __init__(self, *args):
             self.result = ("filter", {"預金"})
 
-    monkeypatch.setattr(table_ops, "FilterDialog", Choose)
+    monkeypatch.setattr(filter_ops, "FilterDialog", Choose)
     app.begin_change()                                  # 仮名化する
     app.session.dictionary.register("預金", "その他", "Ａ")
     app.session.pseudonymize_book()
@@ -1024,7 +1025,7 @@ def test_filter_is_kept_by_undo_and_dropped_without_button(app, monkeypatch):
         def __init__(self, *args):
             self.result = ("filter", {"〔その他Ａ〕"})
 
-    monkeypatch.setattr(table_ops, "FilterDialog", ChooseToken)
+    monkeypatch.setattr(filter_ops, "FilterDialog", ChooseToken)
     app.on_filter_button(0)
     assert app.current_sheet.hidden == {2}
     app.on_undo()                                       # 仮名化を戻す。フィルタは、同じ行を見せたまま
@@ -1163,7 +1164,7 @@ def test_border_menu_diagonals(app, monkeypatch):
     """［罫線］の［右下がり斜線］［右上がり斜線］：選んだ範囲（Ctrl で足した範囲も、範囲ごと）の全体の対角に引き、もう一度
     選ぶと消す。両方を引けば×になる（［×］の項目は置かない）。［枠なし］でも消え、Ctrl+Z で戻せる。フィルタで行を隠して
     いる間は断る（2026-12-05 班長指示）。"""
-    from va_table.book import DIAG_DOWN, DIAG_UP
+    from va_table.sheet_lines import DIAG_DOWN, DIAG_UP
     g, s = app.grid, app.current_sheet
     s.diagonals.clear()
     g.select_range(1, 1, 2, 2)
@@ -1213,3 +1214,185 @@ def test_connector_cross_check(app):
     assert not s.connectors[1].cross
     s.connectors.clear()
     app.grid.redraw()
+
+
+def test_fill_down_and_right(app):
+    """Ctrl+D は上のセル、Ctrl+R は左のセルを写す（2026-12-13 班長指示。動きは、この PC の Excel で確かめたものと同じ）。"""
+    g, s = app.grid, app.current_sheet
+
+    def reset():
+        for r in range(6):
+            for c in range(5):
+                s.set_text(r, c, f"{r}{c}")
+
+    def press(key):                     # 隠した画面にはキーが届かないことがあるので、処理を直接呼ぶ
+        app.on_fill({"d": "row", "r": "col"}[key])
+
+    reset()
+    s.set_text(1, 1, "--: **架空**")
+    s.wrap.add((1, 1))
+    g.select(2, 1)
+    press("d")                          # セル1つ：上のセル（書式の記号と折り返しも）
+    assert s.text(2, 1) == "--: **架空**" and (2, 1) in s.wrap and s.text(3, 1) == "31"
+    app.on_undo()
+    s = app.current_sheet
+    assert s.text(2, 1) == "21" and (2, 1) not in s.wrap
+    press("r")                          # セル1つ：左のセル
+    assert s.text(2, 1) == "20"
+    reset()
+    g.select_range(2, 1, 2, 3)          # 1行の範囲：上の行
+    press("d")
+    assert [s.text(2, c) for c in range(5)] == ["20", "11", "12", "13", "24"]
+    reset()
+    g.select_range(1, 1, 3, 2)          # 2行以上の範囲：いちばん上の行を、残りの行に
+    press("d")
+    assert [[s.text(r, c) for c in (1, 2)] for r in range(5)] == [["01", "02"]] + [["11", "12"]] * 3 + [["41", "42"]]
+    reset()
+    g.select_range(1, 1, 2, 3)          # 2列以上の範囲：いちばん左の列を、残りの列に
+    press("r")
+    assert [[s.text(r, c) for c in range(5)] for r in (1, 2)] == [["10", "11", "11", "11", "14"], ["20", "21", "21", "21", "24"]]
+    reset()
+    s.set_text(1, 1, "")                # 空のセルも写す
+    g.select(2, 1)
+    press("d")
+    assert s.text(2, 1) == ""
+    reset()
+    undo = len(app._undo)
+    g.select(0, 0)                      # いちばん上・左では何もしない
+    press("d")
+    press("r")
+    assert s.text(0, 0) == "00" and len(app._undo) == undo
+    s.hidden = {2, 3}                   # フィルタで隠れた行は、写す元にも先にもしない
+    g.select(4, 1)
+    press("d")
+    assert s.text(4, 1) == "11"
+    s.hidden = {2, 3}                   # （▼のない表なので、表を変えると解除される）
+    g.select_range(1, 2, 5, 2)
+    press("d")
+    assert [s.text(r, 2) for r in range(6)] == ["02", "12", "22", "32", "12", "12"]
+    s.hidden = set()
+    assert all(app.bind(f"<Control-Key-{k}>") for k in "dDrR")
+
+
+def _pick(app, button, label):
+    """配置の一覧（メニュー）の項目を選ぶ。"""
+    menu = app.nametowidget(button.cget("menu"))
+    menu.invoke(next(i for i in range(menu.index("end") + 1) if menu.entrycget(i, "label") == label))
+
+
+def test_alignment_lists(app):
+    """「書式」の左右・上下の配置は、2つのドロップダウンリスト。既定は左・上で、今のセルの配置を出す（2026-12-13 班長指示）。"""
+    g, s = app.grid, app.current_sheet
+    shown = lambda: (app.align_button.cget("text"), app.valign_button.cget("text"))
+    for button, labels in ((app.align_button, ["左", "中央", "右"]), (app.valign_button, ["上", "中央", "下"])):
+        menu = app.nametowidget(button.cget("menu"))
+        assert [menu.entrycget(i, "label") for i in range(menu.index("end") + 1)] == labels
+        assert all(menu.entrycget(i, "image") for i in range(menu.index("end") + 1))
+    app.begin_change()
+    s.set_text(1, 1, "->2 架空")
+    app.changed()
+    g.select(1, 1)
+    assert shown() == ("左", "上")
+    _pick(app, app.align_button, "右")
+    _pick(app, app.valign_button, "下")
+    assert s.text(1, 1) == "--: :_: ->2 架空" and shown() == ("右", "下")
+    _pick(app, app.valign_button, "下")                      # もう一度選んでも、外れない
+    assert s.text(1, 1) == "--: :_: ->2 架空"
+    g.select(2, 2)
+    assert shown() == ("左", "上")
+    g.select_range(1, 1, 1, 2)
+    _pick(app, app.valign_button, "中央")                    # 選んだセルのうち、字のあるセルだけ
+    assert s.text(1, 1) == "--: :|: ->2 架空" and s.text(1, 2) == ""
+    app.on_undo()
+    s = app.current_sheet                                    # 元に戻すと、シートは別の物に替わる
+    assert s.text(1, 1) == "--: :_: ->2 架空" and s.text(1, 2) == ""
+    g.select(1, 1)
+    _pick(app, app.align_button, "左")
+    _pick(app, app.valign_button, "上")
+    assert s.text(1, 1) == "->2 架空" and shown() == ("左", "上")
+    assert not any(app.bind(f"<Control-Key-{k}>") for k in "eE")      # Ctrl+E は中央揃えにしない（2026-12-13 班長指示）
+
+
+def test_alignment_skips_cells_without_text(app):
+    """行・列・表の全体を選んで配置・インデントを変えても、空のセルには記号を入れない（2026-12-13 班長指摘）。前に入った記号は、
+    配置を選び直すと外れる。"""
+    g, s = app.grid, app.current_sheet
+    app.begin_change()
+    s.set_text(1, 1, "架空")
+    s.set_text(3, 1, "[IMAGE 9]")
+    s.set_text(4, 1, ":-: :|: ")                              # 前に入った、字のないセルの記号
+    app.changed()
+    g.select_all()
+    _pick(app, app.align_button, "中央")
+    _pick(app, app.valign_button, "下")
+    assert (app.align_button.cget("text"), app.valign_button.cget("text")) == ("中央", "下")    # 今のセル（A1）は空
+    app.on_indent()
+    assert s.cells == {(1, 1): ":-: :_: ->1 架空", (3, 1): ":-: :_: [IMAGE 9]"}
+    g.select(6, 2)
+    _pick(app, app.align_button, "右")                       # 字のないセルだけなら、何も変えず、一覧を戻す
+    assert s.text(6, 2) == "" and app.align_button.cget("text") == "左" and "字か図のあるセル" in app.status.cget("text")
+    g.begin_edit()
+    _pick(app, app.align_button, "右")                       # 入力欄で付けても、字を打たなければ残さない
+    g.commit_edit()
+    assert s.text(6, 2) == ""
+
+
+def test_alignment_lists_in_cell_editor(app):
+    """セルの入力欄を開いたまま配置を選ぶと、入力欄の字に記号が付く。Esc で取り消すと、一覧もセルの配置に戻る。"""
+    g, s = app.grid, app.current_sheet
+    app.begin_change()
+    s.set_text(1, 1, "架空")
+    app.changed()
+    g.select(1, 1)
+    g.begin_edit()
+    _pick(app, app.valign_button, "中央")
+    assert g.editor_text() == ":|: 架空" and app.valign_button.cget("text") == "中央"
+    g.cancel_edit()
+    assert s.text(1, 1) == "架空" and app.valign_button.cget("text") == "上"
+
+
+def test_cut_and_paste_moves_everything(app, monkeypatch):
+    """切り取りは、貼り付けるまで元の所に残し（Excel と同じ）、貼り付けると、字・罫線・線・図が一緒に移る（2026-12-13 班長指示）。"""
+    from va_table import copy_ops
+    told = []
+    monkeypatch.setattr(copy_ops.messagebox, "showinfo", lambda title, text, **kw: told.append(text))
+    g, s = app.grid, app.current_sheet
+    app.begin_change()
+    s.set_text(1, 1, "架空")
+    s.set_text(2, 1, "[IMAGE 1]{1行2列}")
+    s.set_borders(1, 1, 2, 2, BORDER_ALL, "細線")
+    app.changed()
+    before = vatb.body_text(app.session.book)
+    g.select_range(1, 1, 2, 2)
+    app.on_copy_cells(cut=True)
+    assert g.cut[1] == (1, 1, 2, 2) and vatb.body_text(app.session.book) == before and not app._undo[1:]
+    g.select(1, 1)
+    app.on_paste_cells()                                    # 同じ所なら、何も変えない
+    assert g.cut is None and vatb.body_text(app.session.book) == before
+    g.select_range(1, 1, 2, 2)
+    app.on_copy_cells(cut=True)
+    g.select(s.rows - 1, s.cols - 1)                        # 表の端：足りない行・列を足す
+    r, c = g.cursor
+    app.on_paste_cells()
+    assert s.cells == {(r, c): "架空", (r + 1, c): "[IMAGE 1]{1行2列}"} and (s.rows, s.cols) == (r + 2, c + 2)
+    assert len(s.hlines) == 6 and len(s.vlines) == 6 and g.selection() == (r, c, r + 1, c + 1) and g.cut is None
+    app.on_undo()
+    assert vatb.body_text(app.session.book) == before
+    s = app.current_sheet
+    g.select(1, 1)
+    app.on_copy_cells(cut=True)
+    g._on_key(SimpleNamespace(keysym="Escape", state=0, char=""))
+    assert g.cut is None
+    app.on_copy_cells(cut=True)
+    app.clipboard_clear()                                   # 切り取った後に、ほかのものをコピーした
+    app.clipboard_append("乙\r\n")
+    g.select(5, 5)
+    app.on_paste_cells()
+    assert s.text(5, 5) == "乙" and s.text(1, 1) == "架空" and g.cut is None
+    g.select(1, 1)
+    app.on_copy_cells(cut=True)
+    g.select(6, 6)
+    app.on_wrap("**")                                       # 字のないセルなので、何も変わらない
+    g.select(5, 5)
+    app.on_wrap("**")                                       # 表を変えると、切り取りをやめる（Excel と同じ）
+    assert g.cut is None and not told

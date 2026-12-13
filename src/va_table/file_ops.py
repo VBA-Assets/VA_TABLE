@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
-from . import APP_NAME, config, errors, images, printing, tablefile, vatb
+from . import APP_NAME, config, errors, images, marks, printing, tablefile, vatb
 from .dialogs import ChangedOutsideDialog, MissingDialog, PrintDialog
 from .pseudonym import tokens_in
 from .recover import PdfMismatch
@@ -188,8 +188,8 @@ class FileMixin:
                 return False
             missing = s.missing_images()
             if missing and not messagebox.askyesno(
-                    APP_NAME, "データのない図があります（PDF なしで開いたときなど。PDF には何も出ません）：図 "
-                    + "・".join(map(str, missing[:10])) + "\n\nこのまま保存しますか？", parent=self):
+                    APP_NAME, "データのない図があります（PDF なしで開いたときなど。PDF には何も出ません）："
+                    + marks.image_names(missing) + "\n\nこのまま保存しますか？", parent=self):
                 return False
         path = s.pdf_path
         if path is None:

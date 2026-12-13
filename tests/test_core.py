@@ -2,8 +2,10 @@
 import pytest
 
 from va_table import marks, vatb
-from va_table.book import (BORDER_ALL, BORDER_NONE, BORDER_OUTSIDE, DOWN, RIGHT, THICK, THIN, Book, Connector, Sheet,
-                          address, check_connector, col_index, col_name, parse_address)
+from va_table.book import Book, Sheet
+from va_table.cells import address, col_index, col_name, parse_address
+from va_table.sheet_lines import (BORDER_ALL, BORDER_NONE, BORDER_OUTSIDE, DOWN, RIGHT, THICK, THIN, Connector,
+                                  check_connector)
 from va_table.pdfwriter import read_id
 from va_table.session import Session
 
@@ -99,8 +101,8 @@ def test_marks():
     assert marks.plain(":-: ->2 **架空**の[原告]{5}") == "架空の原告"
     lead = marks.split_lead("->2 :-: 架空")
     assert (lead.align, lead.indent, lead.body) == (marks.CENTER, 2, "架空")
-    assert marks.toggle_align(":-: 架空", marks.CENTER) == "架空"
-    assert marks.toggle_align("--: 架空", marks.CENTER) == ":-: 架空"
+    assert marks.set_align(":-: 架空", "align", marks.CENTER) == ":-: 架空"
+    assert marks.set_align("--: 架空", "align", marks.CENTER) == ":-: 架空"
     assert marks.toggle_wrap(":-: 架空", "**") == ":-: **架空**"
     assert marks.toggle_wrap("**架空**", "**") == "架空"
     assert marks.toggle_wrap("**架空**", "*") == "***架空***"
@@ -736,7 +738,8 @@ def test_filter_values_split_multi_line_cells(cfg):
 def test_diagonals_toggle_move_and_clear():
     """斜線は範囲と向きで持ち、範囲の全体の対角に引く（×は両方の向き）。同じ向きの斜線が範囲にかかっていれば消す。
     行・列の挿入・削除で動き、［枠なし］で消える。"""
-    from va_table.book import DIAG_DIRS, DIAG_DOWN, DIAG_UP, overlaps
+    from va_table.cells import overlaps
+    from va_table.sheet_lines import DIAG_DIRS, DIAG_DOWN, DIAG_UP
     s = Sheet()
     assert s.toggle_diagonals([(1, 1, 2, 3), (5, 5, 5, 5)], DIAG_DIRS)
     assert s.diagonals == [(1, 1, 2, 3, DIAG_DOWN), (1, 1, 2, 3, DIAG_UP), (5, 5, 5, 5, DIAG_DOWN), (5, 5, 5, 5, DIAG_UP)]
@@ -770,7 +773,7 @@ def test_diagonals_toggle_move_and_clear():
 def test_diagonals_in_vatb_pdf_and_review(cfg, tmp_path):
     """斜線は構文ファイルの [DIAGONAL] で、AI に渡し、取り込む前に変わったことを知らせる。PDF には対角の線を描く。"""
     import pdfplumber
-    from va_table.book import DIAG_DOWN, DIAG_UP
+    from va_table.sheet_lines import DIAG_DOWN, DIAG_UP
     s = Session(cfg)
     sh = s.book.sheets[0]
     sh.set_text(1, 1, "架空太郎")
@@ -802,7 +805,7 @@ def test_diagonals_in_vatb_pdf_and_review(cfg, tmp_path):
 def test_diagonals_below_header_block_filter(cfg):
     """見出しの行より下に斜線があれば、行を動かすと斜線がずれるので、フィルタ・並べ替えをしない（コネクタと同じ）。"""
     from va_table import filtering
-    from va_table.book import DIAG_DOWN
+    from va_table.sheet_lines import DIAG_DOWN
     s, sh = _list_session(cfg)
     a = filtering.area(sh)
     sh.diagonals = [(0, 0, 0, 0, DIAG_DOWN)]
@@ -820,7 +823,7 @@ def test_connector_cross_middle_vatb_and_pdf(cfg, tmp_path):
     """［×を付ける］の×は、線の長さの半分の所に付く（曲がる線でも）。構文ファイルでは [CONNECT] の最後の「×」。PDF には
     細線の2本の斜めの線を描き、開き直しても残る。"""
     import pdfplumber
-    from va_table.book import CROSS_MARK_MM, path_middle
+    from va_table.sheet_lines import CROSS_MARK_MM, path_middle
     assert path_middle([(0, 0), (10, 0)]) == (5, 0)
     assert path_middle([(0, 0), (0, 4), (6, 4), (6, 8)]) == (3, 4)
     s = Session(cfg)
@@ -852,3 +855,108 @@ def test_connector_cross_middle_vatb_and_pdf(cfg, tmp_path):
     assert len(slanted) == 2
     s2 = Session(cfg)
     assert s2.open_vatb(s.vatb_path, pdf).recovery.exact and s2.book.sheets[0].connectors == [k]
+
+
+# ---------- 左右・上下の配置（2026-12-13 班長指示。既定は左・上） ----------
+
+def test_vertical_marks():
+    assert marks.alignment("架空") == marks.alignment(":-- :^: 架空") == (marks.LEFT, marks.TOP)
+    assert marks.alignment("->1 :_: --: 架空") == (marks.RIGHT, marks.BOTTOM)
+    assert marks.set_align("架空", "valign", marks.MIDDLE) == ":|: 架空"
+    assert marks.set_align(":-: ->2 **架空**", "valign", marks.BOTTOM) == ":-: :_: ->2 **架空**"
+    assert marks.set_align(":-: :_: ->2 架空", "valign", marks.TOP) == ":-: ->2 架空"
+    assert marks.set_align(":-: :_: ->2 架空", "align", marks.LEFT) == ":_: ->2 架空"
+    assert marks.toggle_wrap(":|: 架空", "**") == ":|: **架空**" and marks.plain(":|: 架空") == "架空"
+
+
+def test_vertical_alignment_in_pdf_and_reopen(cfg, tmp_path):
+    """上下の配置は、PDF の字の位置に出て、構文ファイルと PDF から開き直しても残る。既定は上。"""
+    import pdfplumber
+    s = _session_with_names(cfg)
+    sh = s.book.sheets[0]
+    sh.row_heights[7] = 30
+    words = {0: "うえ", 1: marks.MIDDLE + "なか", 2: marks.BOTTOM + "した", 3: marks.BOTTOM + "架空太郎"}
+    for c, text in words.items():
+        sh.set_text(7, c, text)
+    sh.set_text(8, 0, marks.CENTER + marks.MIDDLE)           # 字のないセルの配置（後から打つ字のため）
+    s.pseudonymize_book()
+    pdf = tmp_path / "a.pdf"
+    s.save(pdf)
+    with pdfplumber.open(pdf) as p:
+        tops = {ch["text"]: ch["top"] for ch in p.pages[0].chars if ch["text"] in "うなし"}
+    assert tops["な"] - tops["う"] == pytest.approx(tops["し"] - tops["な"], abs=0.1) and tops["な"] - tops["う"] > 20
+    s2 = Session(cfg)
+    r = s2.open_vatb(s.vatb_path)
+    sheet = s2.book.sheets[0]
+    assert r.recovery.exact and sheet.text(7, 1) == ":|: なか" and sheet.text(7, 3) == ":_: 〔人名Ａ〕"
+    assert marks.alignment(sheet.text(8, 0)) == (marks.CENTER, marks.MIDDLE)
+
+
+# ---------- 範囲の移動（切り取りと貼り付け。2026-12-13 班長指示） ----------
+
+def _family():
+    """父の箱（B2:C3。亡くなった人の×）と母の箱（E2:F3）、夫婦の線、父から子（B7）への線。"""
+    s = Sheet()
+    s.set_text(1, 1, ":|: 架空一郎")
+    s.set_text(1, 4, "架空花子")
+    s.wrap = {(1, 1)}
+    s.set_borders(1, 1, 2, 2, BORDER_OUTSIDE, THICK)
+    s.set_borders(1, 4, 2, 5, BORDER_OUTSIDE, THIN)
+    s.toggle_diagonals([(1, 1, 2, 2)], ("右下がり", "右上がり"))
+    s.connectors = [Connector(1, 1, 1, 4, RIGHT, r1b=2, c1b=2, r2b=2, c2b=5), Connector(1, 1, 6, 1, DOWN, r1b=2, c1b=2)]
+    return s
+
+
+def test_move_range_takes_borders_and_lines():
+    s = _family()
+    other = {k: v for k, v in s.hlines.items() if k[1] >= 4}, {k: v for k, v in s.vlines.items() if k[1] >= 4}
+    assert s.move_range((1, 1, 2, 2), s, 3, 0) == (0, 0)
+    want = Sheet()
+    want.set_borders(3, 0, 4, 1, BORDER_OUTSIDE, THICK)
+    assert s.cells == {(3, 0): ":|: 架空一郎", (1, 4): "架空花子"} and s.wrap == {(3, 0)}
+    assert s.hlines == {**want.hlines, **other[0]} and s.vlines == {**want.vlines, **other[1]}
+    assert {d[:4] for d in s.diagonals} == {(3, 0, 4, 1)} and len(s.diagonals) == 2
+    assert [(k.start, k.end) for k in s.connectors] == [((3, 0, 4, 1), (1, 4, 2, 5)), ((3, 0, 4, 1), (6, 1, 6, 1))]
+
+
+def test_move_range_overlapping_and_all_lines():
+    s = _family()
+    before = _family()
+    assert s.move_range((1, 1, 2, 5), s, 2, 2) == (0, 0)            # 元の範囲と重なる所へ
+    assert s.connectors[0].start == (2, 2, 3, 3) and s.connectors[0].end == (2, 5, 3, 6)
+    assert s.move_range((2, 2, 3, 6), s, 1, 1) == (0, 0)            # 戻せば、元の形になる
+    assert (s.cells, s.hlines, s.vlines, set(s.diagonals), s.connectors) == (
+        before.cells, before.hlines, before.vlines, set(before.diagonals), before.connectors)
+
+
+def test_move_range_keeps_neighbours_borders():
+    """隣の箱・表の升目の辺でもある線は、元の所にも残す。隣の箱だけの辺は、動かさない（Excel で確かめた動きと同じ）。"""
+    s = Sheet()
+    s.set_borders(0, 0, 3, 3, BORDER_ALL, THIN)                     # 升目
+    grid = dict(s.hlines), dict(s.vlines)
+    s.move_range((1, 1, 1, 1), s, 6, 6)
+    assert {k: v for k, v in s.hlines.items() if k[0] < 5} == grid[0] and {k: v for k, v in s.vlines.items() if k[0] < 5} == grid[1]
+    assert {k for k in s.hlines if k[0] > 5} == {(6, 6), (7, 6)} and {k for k in s.vlines if k[0] > 5} == {(6, 6), (6, 7)}
+    s = Sheet()
+    s.set_borders(1, 1, 2, 3, BORDER_OUTSIDE, THIN)                 # 上の箱（3列）と、すぐ下の箱
+    top = dict(s.hlines), dict(s.vlines)
+    s.set_borders(3, 1, 4, 3, BORDER_OUTSIDE, THIN)
+    s.move_range((3, 1, 4, 3), s, 8, 1)
+    assert {k: v for k, v in s.hlines.items() if k[0] < 8} == top[0] and {k for k in s.hlines if k[0] >= 8} == {
+        (r, c) for r in (8, 10) for c in (1, 2, 3)}
+    s = Sheet()
+    s.set_borders(1, 1, 1, 1, BORDER_OUTSIDE, THIN)
+    s.set_text(1, 2, "架空")                                         # 箱の右隣の、罫線のない字
+    s.move_range((1, 2, 1, 2), s, 5, 5)
+    assert s.vlines == {(1, 1): THIN, (1, 2): THIN} and s.text(5, 5) == "架空"
+    s.move_range((5, 5, 5, 5), s, 1, 1)                             # 箱の中へ移すと、箱は入れ替わる
+    assert not s.vlines and not s.hlines and s.cells == {(1, 1): "架空"}
+
+
+def test_move_range_to_other_sheet_and_turned():
+    s, other = _family(), Sheet(name="別")
+    assert s.move_range((1, 1, 2, 5), other, 0, 0) == (1, 0)        # 子への線は、片方だけなので消える
+    assert not s.cells and not s.hlines and not s.vlines and not s.connectors and not s.diagonals
+    assert other.connectors[0].start == (0, 0, 1, 1) and other.connectors[0].end == (0, 3, 1, 4)
+    s = _family()
+    assert s.move_range((1, 1, 2, 2), s, 10, 8) == (0, 2)           # 父が、母の右・子の下へ行った

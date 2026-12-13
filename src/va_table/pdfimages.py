@@ -1,10 +1,11 @@
 """図（写真など）を PDF に入れる・取り出す（pdfwriter.py から分けた。2026-12-06 班長指示〔検討_図の挿入.md〕。作りは
 VA Document の pdfwriter.py の画像と同じ〔pypdf だけで入れ・取り出す〕）。
 
-・図は、ページの字・罫線の下に敷く（字を図の上に重ねる。2026-12-06 班長決定）。reportlab で描いたページの中身の前に、図を描く
+・図は、ページの字・罫線の下に敷く（図の範囲のほかのセルの字・罫線は、図に重なる。2026-12-06 班長決定。図の記号のあるセルの字は、
+  図の上下左右に置くので重ならない。2026-12-13 班長指示）。reportlab で描いたページの中身の前に、図を描く
   命令を足す（insert_images）。
-・図のデータは、画像の辞書に番号の目印 /VATBImage を1つ入れて PDF の中に持つ（構文ファイルには、番号と範囲だけを書く）。
-  開き直すときは、この番号で構文ファイルの [IMAGE] の行と結び直す（read_images）。
+・図のデータは、画像の辞書に番号の目印 /VATBImage を1つ入れて PDF の中に持つ（構文ファイルには、番号と大きさだけを書く）。
+  開き直すときは、この番号で、セルの字の [IMAGE 1] の記号と結び直す（read_images）。
 ・図のデータがない番号は、プレビューだけ、範囲に灰色の枠と対角線を描く（draw_missing。字は描かない。突き合わせを乱さないため）。
 """
 import io
@@ -14,6 +15,8 @@ from PIL import Image
 from pypdf import PdfReader
 from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, NumberObject, StreamObject
 
+from . import marks
+from .book import fit_picture
 from .images import Picture
 
 IMAGE_KEY = "VATBImage"         # 図の辞書に入れる、図の番号の目印
@@ -31,7 +34,9 @@ def placements(lay, images):
             (r1, r2), (c1, c2) = part.row_range, part.col_range
             if not (d[0] < r2 and r1 <= d[2] and d[1] < c2 and c1 <= d[3]):
                 continue
-            box = s.image_box(d, *pic.size) if pic else s.range_box(*d[:4])
+            box = lay.pictures.get(d[:2]) or s.range_box(*d[:4])       # 字の上下左右の残り（textlayout.arrange）
+            if pic:
+                box = fit_picture(box, *pic.size, slack=marks.slack(s.text(*d[:2])))     # 図も、セルの配置に従う
             out.append((d[4], (part.x(box[0]), part.y(box[1]), part.x(box[2]), part.y(box[3])), part.region))
     return out
 

@@ -376,15 +376,15 @@ class Session:
         out = []
         missing = self.missing_images()
         if missing and not with_pdf:
-            out.append("PDF なしで開いたので、図は戻りません（プレビューでは、図の範囲に枠だけを出します）：図 "
-                       + "・".join(map(str, missing[:10])))
+            out.append("PDF なしで開いたので、図は戻りません（プレビューでは、図の範囲に枠だけを出します）："
+                       + marks.image_names(missing))
         elif missing:
-            out.append("構文ファイルにある図のデータが、PDF にありません（プレビューでは、図の範囲に枠だけを出します）：図 "
-                       + "・".join(map(str, missing[:10])))
+            out.append("構文ファイルにある図のデータが、PDF にありません（プレビューでは、図の範囲に枠だけを出します）："
+                       + marks.image_names(missing))
         extra = sorted(set(self.images) - self.book.image_numbers())
         if extra:
-            out.append("PDF にある図が、構文ファイルにありません（このまま保存すると、PDF から消えます）：図 "
-                       + "・".join(map(str, extra[:10])))
+            out.append("PDF にある図が、構文ファイルにありません（このまま保存すると、PDF から消えます）："
+                       + marks.image_names(extra))
         return out
 
     def resolve(self, answers):

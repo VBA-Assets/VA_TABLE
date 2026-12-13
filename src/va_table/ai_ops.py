@@ -6,7 +6,7 @@
 from tkinter import TclError, filedialog, messagebox
 
 from . import APP_NAME, clipboard, config, errors, marks, vatb
-from .book import address
+from .cells import address
 from .dialogs import (UNREGISTER, ChangedOutsideDialog, EditDialog, LoadEntriesDialog, RegisterDialog,
                       RegisterManyDialog)
 from .pseudonym import KINDS, TOKEN_RE, NotRegistrable, tokens_in, trim_selection
@@ -393,11 +393,11 @@ class AiMixin:
             more = f"\n　ほか {len(r.removed_cells) - 10} セル" if len(r.removed_cells) > 10 else ""
             problems.append(f"字がなくなったセル（{len(r.removed_cells)}）：\n" + "\n".join(
                 f"　{n} {a}　{self.session.dictionary.restore(t)[0][:30]}" for n, a, t in r.removed_cells[:10]) + more)
-        for numbers, what in ((r.lost_images, "なくなった図（図の行 [IMAGE] が消えました。PDF からも消えます）"),
-                              (r.new_images, "前の表にない番号の図（AI が作った行です。図のデータがないので、枠だけを出します）"),
+        for numbers, what in ((r.lost_images, "なくなった図の記号（PDF からも消えます）"),
+                              (r.new_images, "前の表にない図の記号（AI が作ったものです。図のデータがないので、プレビューに枠だけを出します）"),
                               (r.doubled_images, "2つ以上の所に置かれた図")):
             if numbers:
-                problems.append(f"{what}：図 " + "・".join(map(str, numbers[:10])))
+                problems.append(f"{what}：{marks.image_names(numbers)}")
         if r.unknown_lines:
             problems.append(f"読めなかった行（取り込んでいません。{len(r.unknown_lines)} 行）：\n"
                             + "\n".join("　" + ln[:50] for ln in r.unknown_lines[:5]))

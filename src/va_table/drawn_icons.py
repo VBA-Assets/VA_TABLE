@@ -33,7 +33,9 @@ LINE_SHAPES = ("line_thin", "line_dotted", "line_thick", "line_double")
 CONNECT_SHAPES = ("connect_right", "connect_down")
 # ［罫線］のメニューの斜線：(右下がりを描くか, 右上がりを描くか)（2026-12-05）
 DIAGONAL_SHAPES = {"diag_down": (True, False), "diag_up": (False, True)}
-NAMES = set(BORDER_SHAPES) | set(LINE_SHAPES) | set(CONNECT_SHAPES) | set(DIAGONAL_SHAPES)
+# 上下の配置の一覧：2本の字の行の、上の行の位置（16 画素の升目）（2026-12-13）
+VALIGN_SHAPES = {"valign_top": 4, "valign_middle": 6, "valign_bottom": 8}
+NAMES = set(BORDER_SHAPES) | set(LINE_SHAPES) | set(CONNECT_SHAPES) | set(DIAGONAL_SHAPES) | set(VALIGN_SHAPES)
 
 
 def _px(v, k):
@@ -154,6 +156,21 @@ def _diagonal(name, size, disabled):
     return im
 
 
+def _valign(name, size, disabled):
+    """上下の配置のアイコン：セルの上と下の辺（薄い線）の間に、字の行を表す2本の濃い線を、上・中央・下に置く。"""
+    k = size / 16
+    im = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    dark = theme.DISABLED_TEXT if disabled else theme.TEXT
+    faint = FAINT_DISABLED if disabled else FAINT
+    w = max(1, _px(1, k))
+    for y in (1, 14):
+        d.rectangle((_px(1, k), _px(y, k), _px(14, k) + w - 1, _px(y, k) + w - 1), fill=faint)
+    for y, x0, x1 in ((VALIGN_SHAPES[name], 3, 12), (VALIGN_SHAPES[name] + 3, 5, 10)):
+        d.rectangle((_px(x0, k), _px(y, k), _px(x1, k) + w - 1, _px(y, k) + w - 1), fill=dark)
+    return im
+
+
 def image(name, size, disabled=False):
     """アイコンの Pillow の画像（線の種類の見本は、幅が高さの2倍）。名前がなければ None。"""
     if name in DIAGONAL_SHAPES:
@@ -162,6 +179,8 @@ def image(name, size, disabled=False):
         return _border(name, size, disabled)
     if name in LINE_SHAPES:
         return _line(name, size, disabled)
+    if name in VALIGN_SHAPES:
+        return _valign(name, size, disabled)
     if name in CONNECT_SHAPES:
         return _connect(name, size, disabled)
     return None

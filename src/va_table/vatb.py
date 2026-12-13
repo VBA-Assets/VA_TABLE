@@ -17,7 +17,9 @@
     [VLINE] C 2-5 細線      縦の罫線（C 列の左の辺の、2行目から5行目まで）
     [CONNECT] B2 D5 下へ 外周から 手前で曲げる 細線    コネクタ（家系図の線。最後に × があれば、線の中央に×）
     [DIAGONAL] × B4 D7:E8   斜線を引く範囲（範囲の全体の対角に引く。× は両方の向き、ほかに 右下がり・右上がり）
-    [IMAGE] 1 B3:C5         図1 を置く範囲（図のデータは書かない。PDF の中にだけ持つ。2026-12-06 班長指示）
+  図は、セルの字の中の記号で書く（B3: 文字[IMAGE 1]。2つ以上のセルにまたがるときは [IMAGE 1]{3行2列}。marks.py。2026-12-13 班長
+  指示。図のデータは書かず、PDF の中にだけ持つ）。Ver120・Ver121 の図の行「[IMAGE] 1 B3:C5」は読まない（読めなかった行として知らせる。
+  2026-12-13 班長決定「前の版のファイルは読み込めなくて良い」）。
 ・AI の回答は、区切りの行から下を1つのコードブロックで返させる。読み込むときは、区切りの行より上（AI への指示・前置き）と、
   コードブロックの閉じの記号から下（AI の結び）を捨てる。AI の画面が混ぜる内部の目印の行（<?thinking_complete?> など）も除く。
 """
@@ -30,9 +32,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import marks
-from .book import (AREAS, DEFAULT_FONT_SIZE, DIAG_DIRS, DIAG_DOWN, DIAG_UP, DIRECTIONS, LINE_KINDS, MAX_COLS,
-                   MAX_FONT_SIZE, MAX_PAGES, MAX_ROWS, MAX_SIZE_MM, MIN_FONT_SIZE, MIN_SIZE_MM, Book, Connector, Sheet, address, col_index, col_name, parse_address,
-                   parse_range, range_address)
+from .book import (AREAS, DEFAULT_FONT_SIZE, MAX_COLS, MAX_FONT_SIZE, MAX_PAGES, MAX_ROWS, MAX_SIZE_MM,
+                   MIN_FONT_SIZE, MIN_SIZE_MM, Book, Sheet)
+from .cells import address, col_index, col_name, parse_address, parse_range, range_address
+from .sheet_lines import DIAG_DIRS, DIAG_DOWN, DIAG_UP, DIRECTIONS, LINE_KINDS, Connector
 from .doctypes import (DEFAULT_DOC_TYPE, DOC_TYPES, ORIENTATION_LABELS, PAGE_NUMBER_BOTTOM_CENTER, PAGE_NUMBER_LABELS,
                        PORTRAIT)
 from .pseudonym import tokens_in
@@ -66,8 +69,7 @@ PROMPT = """このファイルは、ツール「VA Table」の構文ファイル
 ・[HLINE] 3 B-D 細線：3行目の上の辺の、B 列から D 列までの横の罫線（最後の行の下の辺は、その次の行の番号で表す）。[VLINE] C 2-5 細線：C 列の左の辺の、2行目から5行目までの縦の罫線。線の種類は 細線・点線・太線・二重線。
 ・[CONNECT] B2 D5 下へ 外周から 手前で曲げる 細線：B2 のセルから D5 のセルへ引く線（家系図の線）。始点と終点は、B2:C3 のようにセルの範囲のこともある（範囲の全体の位置と大きさで線を置く）。「右へ」は終点の左端に、「下へ」は終点の上端につなぐ。「外周から」「中央から」は始点のどこから引くか、「手前で曲げる」「真ん中で曲げる」は、途中で直角に曲がる位置である。線の種類の後ろに「×」があれば、線の中央に小さな×を付ける（家系図で、離婚した夫婦の線に付ける）。
 ・[DIAGONAL] × B4 D7:E8：斜線を引く範囲（B4 のセルと、D7 から E8 まで）。範囲の全体の対角に引く。× は右下がりと右上がりの2本（家系図で、亡くなった人の箱に引く）、右下がり は左上から右下へ1本、右上がり は左下から右上へ1本である。
-・[IMAGE] 1 B3:C5：図（写真など）の1番を、B3 から C5 までの範囲に収めて置く。図そのものは渡していない（VA Table の中にあり、番号で結び付けている）。図の中身は分からないので、推測しない。
-セルの字の先頭の「:-: 」は中央揃え、「--: 」は右揃え、「->2 」はセルの中の左インデント（数字が全角の字数）の記号である（記号の後に半角空白を1つ置く）。**語** は太字、*語* は傍点（字の上の点）、[語]{5} は語を5字の幅に均等に割り付ける記号、==語== は私が画面で付けた目印（蛍光ペン。PDF には出ない）である。
+セルの字の先頭の「:-: 」は中央揃え、「--: 」は右揃え（どちらもなければ左揃え）、「:|: 」は上下の中央揃え、「:_: 」は下揃え（どちらもなければ上揃え）、「->2 」はセルの中の左インデント（数字が全角の字数）の記号である（記号の後に半角空白を1つ置く）。**語** は太字、*語* は傍点（字の上の点）、[語]{5} は語を5字の幅に均等に割り付ける記号、==語== は私が画面で付けた目印（蛍光ペン。PDF には出ない）である。セルの字の中の [IMAGE 1] は、図（写真など）の1番をそのセルに置く記号、[IMAGE 1]{3行2列} は、そのセルを左上とする3行×2列の範囲に置く記号である。同じセルの字は、記号との並びのとおりに置かれる：記号の上の行（<br> で分けた行）の字は図の上、下の行の字は図の下、同じ行の前の字は図の左、後ろの字は図の右に出る。図そのものは渡していない（VA Table の中にあり、番号で結び付けている）。図の中身は分からないので、推測しない。
 区切りの行には、文書ID・版と、文書の種類などの設定が書いてある。VA Table は、回答の最初の行にある区切りの行で、どの表のどの版をもとにした回答かを確かめる。区切りの行がないと、回答を取り込めない。
 
 2　任務
@@ -76,10 +78,10 @@ VA Table に取り込ませるだけで、実名に戻った表が正しい形�
 3　実行
 必ず達成すること：
 ・記号（〔人名Ａ〕など）は、括弧と中の字（枝番も）を含めて一字も変えずに書く。言い換えない。新しい記号を作らない。記号の中身を推測しない。
-・[SHEET] [COLS] [ROWS] [FONTSIZE] [WRAP] [PAGES] [TITLEROWS] [TITLECOLS] [HEADER] [TITLE] [FOOTER] [HLINE] [VLINE] [CONNECT] [DIAGONAL] [IMAGE] の行は、私が求めたときを除き、変えない。
-・[IMAGE] の行は、消さず、番号を変えず、新しく作らない（図のない番号は、VA Table で表に出せない）。範囲を変えるのは、私が求めたときだけとする。
+・[SHEET] [COLS] [ROWS] [FONTSIZE] [WRAP] [PAGES] [TITLEROWS] [TITLECOLS] [HEADER] [TITLE] [FOOTER] [HLINE] [VLINE] [CONNECT] [DIAGONAL] の行は、私が求めたときを除き、変えない。
+・図の記号（[IMAGE 1] など）は、消さず、番号を変えず、新しく作らない（図のない番号は、VA Table で表に出せない）。別のセルに移すこと、大きさ（{3行2列}）を変えること、同じセルの字との並び（前後と <br>）を変えることは、私が求めたときだけとする。
 ・セルの字を書くときは、「番地: 字」の形を守る（番地は半角の英大文字と数字）。セルの中で改行するときは <br> を使い、1つのセルは1行に書く。
-・セルの字の先頭の配置の記号（:=: :-: --: ->2 など）と、太字・傍点・均等割付・蛍光ペンの記号は、元のまま残す。新しく付けるのは、私が求めたときだけとする。
+・セルの字の先頭の配置の記号（:=: :-: --: :|: :_: ->2 など）と、太字・傍点・均等割付・蛍光ペンの記号は、元のまま残す。新しく付けるのは、私が求めたときだけとする。
 ・依頼がセルの字の書き直しである場合は、依頼した箇所以外の字を変えない（要約・言い換えをしない）。
 最終状態：回答を VA Table に取り込むと、記号がすべて実名に戻り、表の形（列の幅・行の高さ・字の大きさ・罫線・線・斜線・図）が元の表と同じに保たれている。
 
@@ -106,8 +108,11 @@ PREVIOUS_PROMPTS = {
     "20bec7575ad4a2955df3061db72233a7ceb0e82c18f74b3aed2810266366b74b",   # Ver100（[FILTER]・[HIDDEN]。2026-11-29）
     "9376462853004ff22dc0ec222d9f6130592eb4f3120877d838eb7b076fa15654",   # Ver100・Ver101（公開した形。枝番の形）
     "d76604f9cb105b1f3f84fa83ade902edd390b3fd871450406f721a5a81fe2305",   # Ver110・Ver111（[DIAGONAL]・[CONNECT] の ×。2026-12-05）
+    "dcf5d9bd7fe9fb2d20aa96f8c85fbbea4398c0675e375ebe79c5b91c03a47c83",   # Ver120・Ver121（[IMAGE] の行。2026-12-06）
+    "d8e0df1b1590fb8ff5f29c0aee2e9ccf06f6f969d88af0559eabf5c65ae4cd4e",   # 公開していない形（セルの字の [IMAGE 1]。2026-12-13）
+    "ad1565728bd94cd0b88e04a12fb08a6bd928227f00dbcb755798bb7c2168ed43",   # 公開していない形（字と図の並び。2026-12-13）
 }
-PROMPT_SHA256 = "dcf5d9bd7fe9fb2d20aa96f8c85fbbea4398c0675e375ebe79c5b91c03a47c83"   # [IMAGE]（2026-12-06）
+PROMPT_SHA256 = "2c36c54dc017604aea0a3624fe23fa53299dab99ba082492b71e26fac0ebd7dc"   # 上下の配置（2026-12-13）
 
 
 def prompt_hash(text):
@@ -363,7 +368,10 @@ def _read_cell(sheet, line):
     if not m:
         raise ValueError(line)
     r, c = parse_address(m.group(1))
-    sheet.set_text(r, c, m.group(2).rstrip().replace(BR, "\n"))
+    text = m.group(2).rstrip().replace(BR, "\n")
+    if text and not marks.split_lead(text + " ").body:      # 配置の記号だけのセル：行の終わりの空白も記号のうち
+        text += " "
+    sheet.set_text(r, c, text)
 
 
 def _write_hlines(sheet):
@@ -414,8 +422,8 @@ def _read_connector(sheet, rest):
     if a is None or b is None or words[2] not in DIRECTIONS or words[3] not in (FROM_EDGE, FROM_CENTER) \
             or words[4] not in (CORNER_BEFORE_END, CORNER_MIDDLE) or words[5] not in LINE_KINDS:
         raise ValueError(rest)
-    sheet.connectors.append(Connector(a[0], a[1], b[0], b[1], words[2], words[3] == FROM_CENTER,
-                                      words[4] == CORNER_BEFORE_END, words[5], a[2], a[3], b[2], b[3], len(words) == 7))
+    sheet.connectors.append(Connector.between(a, b, words[2], words[3] == FROM_CENTER, words[4] == CORNER_BEFORE_END,
+                                              words[5], cross=len(words) == 7))
 
 
 def _write_diagonals(sheet):
@@ -429,21 +437,6 @@ def _write_diagonals(sheet):
         if ranges:
             lines.append(f"{word} " + " ".join(ranges))
     return lines
-
-
-MAX_IMAGE_NUMBER = 99999
-
-
-def _write_images(sheet):
-    return [f"{d[4]} {range_address(*d[:4])}" for d in sheet.images]
-
-
-def _read_image(sheet, rest):
-    words = rest.split()
-    box = parse_range(words[1]) if len(words) == 2 else None
-    if box is None or not re.fullmatch(r"[1-9][0-9]*", words[0]) or int(words[0]) > MAX_IMAGE_NUMBER:
-        raise ValueError(rest)
-    sheet.images.append(box + (int(words[0]),))
 
 
 def _read_diagonals(sheet, rest):
@@ -474,7 +467,6 @@ _LINES = (
     ("[VLINE]", _write_vlines, _read_vline),
     ("[CONNECT]", _write_connectors, _read_connector),
     ("[DIAGONAL]", _write_diagonals, _read_diagonals),
-    ("[IMAGE]", _write_images, _read_image),
 )
 
 # 取り込む前に知らせる、表の形の変わった所（知らせる順）：(比べる Sheet の項目, 「シート「…」」の後ろに続ける文)。表題・
@@ -487,7 +479,7 @@ _CHANGES = (
     (("wrap",), "の字を折り返すセルが変わりました。"),
     (("connectors",), "の線（コネクタ）が変わりました。"),
     (("diagonals",), "の斜線（×）が変わりました。"),
-    (("images",), "の図の位置が変わりました。"),
+    (("images",), "の図の位置・大きさが変わりました。"),
 )
 
 
@@ -524,9 +516,9 @@ def _fit(sheet):
     """表の行が、列・行の数より外を指しているときは、列・行を足す（上限まで）。上限の外のものは捨てる。"""
     rows, cols = sheet.rows, sheet.cols
     need_r = max([r + 1 for r, _ in sheet.cells] + [r for r, _ in sheet.hlines] + [r + 1 for r, _ in sheet.vlines]
-                 + [max(k.r1b, k.r2b) + 1 for k in sheet.connectors] + [d[2] + 1 for d in sheet.diagonals + sheet.images] + [rows])
+                 + [max(k.r1b, k.r2b) + 1 for k in sheet.connectors] + [d[2] + 1 for d in sheet.diagonals] + [rows])
     need_c = max([c + 1 for _, c in sheet.cells] + [c + 1 for _, c in sheet.hlines] + [c for _, c in sheet.vlines]
-                 + [max(k.c1b, k.c2b) + 1 for k in sheet.connectors] + [d[3] + 1 for d in sheet.diagonals + sheet.images] + [cols])
+                 + [max(k.c1b, k.c2b) + 1 for k in sheet.connectors] + [d[3] + 1 for d in sheet.diagonals] + [cols])
     if need_r > rows:
         sheet.row_heights += [sheet.row_heights[-1]] * (min(need_r, MAX_ROWS) - rows)
     if need_c > cols:
@@ -538,7 +530,6 @@ def _fit(sheet):
     sheet.connectors = [k for k in sheet.connectors
                         if max(k.r1b, k.r2b) < sheet.rows and max(k.c1b, k.c2b) < sheet.cols]
     sheet.diagonals = [d for d in sheet.diagonals if d[2] < sheet.rows and d[3] < sheet.cols]
-    sheet.images = [d for d in sheet.images if d[2] < sheet.rows and d[3] < sheet.cols]
 
 
 def parse_book(lines):
@@ -634,7 +625,7 @@ class Review:
     removed_cells: list = field(default_factory=list)       # [(シートの名前, 番地, 今の字)]（回答で消えたセル）
     structure: list = field(default_factory=list)           # 表の形の変わったところの説明
     lost_marks: list = field(default_factory=list)          # 消えた配置などの記号 [(シートの名前, 番地, 今の字)]
-    # 図の行（[IMAGE]）：回答でなくなった番号・今の表にない番号（AI が作ったもの）・2つ以上の所に置かれた番号
+    # 図の記号（[IMAGE 1]）：回答でなくなった番号・今の表にない番号（AI が作ったもの）・2つ以上の所に置かれた番号
     lost_images: list = field(default_factory=list)
     new_images: list = field(default_factory=list)
     doubled_images: list = field(default_factory=list)
@@ -642,8 +633,7 @@ class Review:
 
 
 def _lead_marks(text):
-    lead = marks.split_lead(text)
-    return (lead.align if lead.align != marks.LEFT else "", lead.indent)
+    return (*marks.alignment(text), marks.split_lead(text).indent)
 
 
 def review(content, doc_id, version, current_book, dictionary):

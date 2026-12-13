@@ -28,8 +28,10 @@ import openpyxl
 from openpyxl.utils import column_index_from_string
 
 from . import marks
-from .book import (DEFAULT_COLS, DEFAULT_ROWS, DIAG_DOWN, DIAG_UP, DOTTED, DOUBLE, MAX_COLS, MAX_FONT_SIZE, MAX_ROWS,
-                   MAX_SIZE_MM, MIN_FONT_SIZE, MIN_SIZE_MM, THICK, THIN, Book, Sheet, address)
+from .book import (DEFAULT_COLS, DEFAULT_ROWS, MAX_COLS, MAX_FONT_SIZE, MAX_ROWS, MAX_SIZE_MM, MIN_FONT_SIZE,
+                   MIN_SIZE_MM, Book, Sheet)
+from .cells import address
+from .sheet_lines import DIAG_DOWN, DIAG_UP, DOTTED, DOUBLE, THICK, THIN
 from .excelformat import JA_FORMATS, display
 from .tablefile import TableFileError
 
@@ -336,6 +338,9 @@ def _set_cell(sheet, row, col, cell, text, merged_across, report):
         align = marks.RIGHT
     if merged_across:
         align = ""                          # 横に結合したセル：左上のセルの幅では、中央・右にすると位置がずれる
+    # 上下の配置は、決めてあるときだけ取り込む（決めていないセルは、VA Table の既定の上にする。2026-12-13）
+    valign = {"center": marks.MIDDLE, "justify": marks.MIDDLE, "distributed": marks.MIDDLE,
+              "bottom": marks.BOTTOM}.get(alignment.vertical, "")
     if font.b and "*" not in text:          # 太字の記号は1行の中で閉じる（marks.py）
         text = "\n".join(f"**{line}**" if line else line for line in text.split("\n"))
     if font.strike:
@@ -346,7 +351,8 @@ def _set_cell(sheet, row, col, cell, text, merged_across, report):
         report.counts["white"] += 1
     if filled or (color is not None and color.type == "rgb" and not str(color.rgb).upper().endswith("000000")):
         report.counts["fill"] += 1
-    sheet.set_text(row, col, marks.join_lead(align, min(int(alignment.indent or 0), 99), text))
+    sheet.set_text(row, col, marks.join_lead(marks.Lead(
+        align=align, valign=valign, indent=min(int(alignment.indent or 0), 99), body=text)))
     # Excel は、数・日付を折り返さない（狭いと ### などにする）。折り返すと、桁の途中で行が分かれる
     if alignment.wrapText and not merged_across and not isinstance(
             value, (int, float, datetime.date, datetime.time, datetime.timedelta)):
@@ -372,7 +378,7 @@ def _area_text(part, report):
     if not found:
         return ""
     if len(found) == 1:
-        return marks.join_lead(found[0][0], 0, found[0][1])
+        return marks.join_lead(marks.Lead(align=found[0][0], body=found[0][1]))
     return "　".join(text for _, text in found)
 
 

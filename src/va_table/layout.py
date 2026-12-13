@@ -19,7 +19,7 @@ from . import filtering, marks
 from .book import DEFAULT_ROW_MM, MAX_SIZE_MM, MIN_SIZE_MM, MM
 from .doctypes import DOC_TYPES, page_size
 from .fonts import Measure, default_fonts
-from .textlayout import ASCENT, CELL_PADDING, LINE_GAP, count_lines, layout_text, paddings, text_lines
+from .textlayout import ASCENT, CELL_PADDING, LINE_GAP, arrange, count_lines, layout_text, paddings, text_lines
 
 AREA_FONT_SIZE = 10.5           # ヘッダー・表題・フッター・ページ番号の字の大きさ（縮めない）
 REPEAT_KEY = "repeat"           # 繰り返した見出しの字の鍵：("repeat", 行, 列)
@@ -42,6 +42,7 @@ class PageLayout:
     clips: dict = field(default_factory=dict)           # 折り返さないセル → 字を出してよい横の範囲 (左, 右)（ポイント）
     off_x: float = 0.0
     off_y: float = 0.0
+    pictures: dict = field(default_factory=dict)        # 図の記号のあるセル → 図の場所 (左, 上, 右, 下)（mm。シートの左上から）
     col_range: tuple = (0, 0)       # このページの列（始め, 終わりの次）
     row_range: tuple = (0, 0)
     region: tuple = None            # 複数ページのとき、罫線・線を描いてよい範囲 (左, 上, 右, 下)。1ページなら None
@@ -110,9 +111,11 @@ def _line_heights(sheet, rows, variants, min_lines, fonts=None):
         heights[r] = 0.0
         for c in in_row[r]:
             for text in variants(r, c):
-                n = count_lines(text, sheet.col_widths[c] * MM, size, CELL_PADDING, measure, (r, c) in sheet.wrap)
-                if n >= min_lines:
-                    heights[r] = max(heights[r], n * size * LINE_GAP / MM)
+                r2, c2 = sheet.text_end(r, c, text)
+                n = count_lines(text, sum(sheet.col_widths[c:c2 + 1]) * MM, size, CELL_PADDING, measure,
+                                (r, c) in sheet.wrap)
+                if n >= min_lines:      # 図の範囲が下の行にまたがるときは、下の行の高さも使う
+                    heights[r] = max(heights[r], n * size * LINE_GAP / MM - sum(sheet.row_heights[r + 1:r2 + 1]))
     return heights
 
 
@@ -143,12 +146,17 @@ def fit_col_widths(sheet, cols, variants, fonts=None):
             continue
         mark = FILTER_MARK_MM if area is not None and r == area.head and c in area.cols else 0.0
         for text in variants(r, c):
+            if not marks.plain(text):       # 図の記号だけのセル（字がないので、図の大きさを決めている列の幅を縮めない）
+                continue
             lead = marks.split_lead(text)
             left, right = paddings(lead, size, CELL_PADDING, None)
             inner = max(sheet.col_widths[c] * MM - left - right, size)      # 折り返す幅（count_lines と同じ）
             lines = text_lines(lead.body, inner, size, measure, (r, c) in sheet.wrap)
             longest = max(sum(atom[0] for atom in line) for line in lines)
-            widths[c] = max(widths.get(c, 0.0), (longest + left + right) / MM + mark)
+            need = (longest + left + right) / MM + mark
+            if marks.find_images(text):     # 図と字のセル：図の場所が要るので、縮めない
+                need = max(need, sheet.col_widths[c])
+            widths[c] = max(widths.get(c, 0.0), need)
     return {c: _round_size(w) for c, w in widths.items()}
 
 
@@ -168,7 +176,7 @@ def _title_glyphs(text, lay, measure, doc_type):
     if used + pad_left + pad_right > right - left:
         size *= (right - left) / (used + pad_left + pad_right)
     box = (left, lay.margins[0], right, lay.margins[0] + AREA_FONT_SIZE * LINE_GAP)
-    return layout_text(marks.TITLE + lead.body, box, size, 0, measure, doc_type, wrap=False)
+    return layout_text(marks.TITLE + marks.MIDDLE + lead.body, box, size, 0, measure, doc_type, wrap=False)
 
 
 def repeated(span, start):
@@ -285,6 +293,7 @@ class _Composer:
         rep_h = [row_at(t[1]) - row_at(t[0]) if t else 0.0 for t in self.rep_rows]
         self.lefts = [col_at(a) - rep_w[j] for j, (a, _) in enumerate(self.col_ranges)]     # 本体の off_x
         self.tops = [row_at(a) - rep_h[i] for i, (a, _) in enumerate(self.row_ranges)]      # 本体の off_y
+        self.pictures = {}
         self.starts = [col_at(a) for a, _ in self.col_ranges]
         # 表の上の端（段ごと）。表題のある上の段は、その分だけ下げる
         self.band_top = [margins[0] + (title_block(sheet) if i == 0 else 0.0) for i in range(len(self.row_ranges))]
@@ -303,7 +312,7 @@ class _Composer:
                 for rows_, off_y, top, height in down:
                     for cols_, off_x, left, width in across:
                         region = (left, top, left + width, top + height) if paged else None
-                        parts.append(PageLayout(sheet, page_w, page_h, margins, scale, self.rows, self.cols, off_x=off_x,
+                        parts.append(PageLayout(sheet, page_w, page_h, margins, scale, self.rows, self.cols, off_x=off_x, pictures=self.pictures,
                                                 off_y=off_y, col_range=cols_, row_range=rows_, region=region,
                                                 sheet_index=sheet_index, table_top=self.band_top[i]))
                 parts[0].repeats = parts[1:]
@@ -326,7 +335,8 @@ class _Composer:
         """ヘッダー・フッター（どのページにも出す）。"""
         if text:
             for page in self.pages:
-                self.add(page, key, layout_text(text, _area_box(page, baseline(page)), AREA_FONT_SIZE, 0, self.measure))
+                self.add(page, key, layout_text(marks.join_lead(marks.split_lead(text), valign=marks.MIDDLE),
+                                                _area_box(page, baseline(page)), AREA_FONT_SIZE, 0, self.measure))
 
     def add_title(self, text):
         """表題（シートの最初のページだけに出す。2026-11-29 班長指示）。"""
@@ -336,15 +346,13 @@ class _Composer:
     def add_cell(self, r, c, text):
         """セルの字を、その行のあるページ（と、見出しを繰り返すページ）に置く。"""
         key = (r, c)
-        i0 = next(k for k, (a, b) in enumerate(self.row_ranges) if a <= r < b)
         placed, clip = self._place_across(r, c, text)
-        # 段ごとの (段, 見出しの行としての繰り返しか, 縦にずらす量)
-        rows_at = [(i0, False, self.band_top[i0] - self.tops[i0])]
-        rows_at += [(i, True, self.band_top[i] - self.row_at(t[0])) for i, t in enumerate(self.rep_rows)
-                    if t and t[0] <= r < t[1]]
+        last = min(self.sheet.text_end(r, c, text)[0], self.rows - 1)
         parts = {}
-        for i, again_row, dy in rows_at:
-            for j, again_col, g, dx in placed:
+        for j, again_col, g, dx in placed:
+            # 図の範囲が2つ以上の行にまたがるときは、字のある行のページに置く
+            row = max((k for k in range(r + 1, last + 1) if self.row_at(k) <= g.y - g.size / 3), default=r)
+            for i, again_row, dy in self._bands(row):
                 parts.setdefault((j, i, again_row or again_col), []).append(replace(g, x=g.x + dx, y=g.y + dy))
         for (j, i, again), part in sorted(parts.items()):
             target = self.page_at(j, i)
@@ -353,14 +361,23 @@ class _Composer:
             if clip and not again:
                 target.clips[name] = tuple(self.margins[2] + v - target.off_x for v in clip)
 
+    def _bands(self, r):
+        """r 行目を置く段の [(段, 見出しの行としての繰り返しか, 縦にずらす量)]。"""
+        i0 = next(k for k, (a, b) in enumerate(self.row_ranges) if a <= r < b)
+        return [(i0, False, self.band_top[i0] - self.tops[i0])] + [
+            (i, True, self.band_top[i] - self.row_at(t[0])) for i, t in enumerate(self.rep_rows) if t and t[0] <= r < t[1]]
+
     def _place_across(self, r, c, text):
         """セルの字を、表の左上からの位置で組み、[(列, 見出しの列としての繰り返しか, 字, 横にずらす量)] と、字を出してよい
         横の範囲（折り返さないセルがはみ出すときだけ。なければ None）を返す。"""
         sheet, col_at, row_at, scale = self.sheet, self.col_at, self.row_at, self.scale
         width_of = lambda g: self.measure.width(g.ch, g.size, g.bold)
         wrap = (r, c) in sheet.wrap
-        x0, y0, x1, y1 = col_at(c), row_at(r), col_at(c + 1), row_at(r + 1)
-        glyphs = layout_text(text, (x0, y0, x1, y1), self.size, self.padding, self.measure, wrap=wrap)
+        r2, c2 = sheet.text_end(r, c, text)
+        x0, y0, x1, y1 = col_at(c), row_at(r), col_at(c2 + 1), row_at(r2 + 1)
+        glyphs, picture = arrange(text, (x0, y0, x1, y1), self.size, self.padding, self.measure, wrap=wrap)
+        if picture:
+            self.pictures[(r, c)] = tuple(v / (MM * scale) for v in picture)
         clip = None
         if not wrap and glyphs:
             # はみ出す分は、字のない隣のセルへ出し、字のあるセルの手前で切る（Excel と同じ）
@@ -368,7 +385,7 @@ class _Composer:
             right = max(g.x + width_of(g) for g in glyphs)
             if left < x0 - 0.01 or right > x1 + 0.01:
                 a, b = sheet.overflow_cols(r, c, left / (MM * scale), right / (MM * scale))
-                clip = (col_at(a), col_at(b + 1))
+                clip = (col_at(a), col_at(max(b, c2) + 1))
         placed = []
         for g in glyphs:
             centre = g.x + width_of(g) / 2
@@ -404,8 +421,8 @@ def footer_baseline(lay):
 
 
 def _area_box(lay, baseline):
-    """ヘッダー・フッターを組む箱（左右は本文の幅。1行目の基準線が baseline に来る高さ。layout_text は行を箱の上下の中央に
-    置くので、1行の高さの箱にする）。"""
+    """ヘッダー・フッターを組む箱（左右は本文の幅。1行目の基準線が baseline に来る高さ。行を箱の上下の中央に
+    置く〔marks.MIDDLE〕ので、1行の高さの箱にする）。"""
     size, step = AREA_FONT_SIZE, AREA_FONT_SIZE * LINE_GAP
     top = baseline - ((step - size) / 2 + size * ASCENT)
     return lay.margins[2], top, lay.page_w - lay.margins[3], top + step

@@ -5,6 +5,7 @@
 ・コネクタ（家系図の線）を選んでいるときは、connector がその番号（セルの範囲は足していない状態にする）。
 ・絞り込みで隠れた行は、選んだセル・行に数えない。
 """
+from . import marks
 
 
 def box(a, b):
@@ -74,9 +75,9 @@ class Selection:
         return list(cells)
 
     def filled_cells(self, sheet):
-        """選んだセルのうち、字のあるもの（番地の順）。字のあるセルの側から調べる（大きい範囲を選んでも重くならないように）。"""
+        """選んだセルのうち、字のあるもの（番地の順。図の記号だけのセルは除く）。字のあるセルの側から調べる（大きい範囲を選んでも重くならないように）。"""
         ranges = self.ranges()
-        return [(r, c) for (r, c), text in sorted(sheet.cells.items()) if text.strip() and r not in sheet.hidden
+        return [(r, c) for (r, c), text in sorted(sheet.cells.items()) if marks.plain(text).strip() and r not in sheet.hidden
                 and any(r1 <= r <= r2 and c1 <= c <= c2 for r1, c1, r2, c2 in ranges)]
 
     def lines(self, axis, sheet):

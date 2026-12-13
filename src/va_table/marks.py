@@ -4,25 +4,36 @@
   :=: VA Document の表題の記号。VA Table の表題は、表の外のシートの字（book.Sheet.title。配置は文書の種類で決まる）で、
       セルの字の :=: は中央と同じにする
   :-: 中央　　--: 右　　:-- 左（記号のないときと同じ）
+  :|: 上下の中央　　:_: 下　　:^: 上（記号のないときと同じ。左右・上下の既定を「左」「上」としたのは 2026-12-13 班長指示）
   ->2 左インデント（数字が全角の字数）
 字の記号：
   **語** 太字（ゴシック）　*語* 傍点　***語*** 太字と傍点　==語== 蛍光ペン（プレビューだけ。PDF・印刷には出ない）
   [語]{5} 均等割付（「語」を5字の幅に割り付ける）
+図の記号（VA Document の [IMAGE 1]{30} と同じ考え方。2026-12-13 班長指示「[IMAGE 1]は、マークダウン（テキスト）にする」）：
+  [IMAGE 1] 図1 を、このセルに置く　　[IMAGE 1]{3行2列} このセルを左上とする 3行×2列 の範囲に置く
+  字と一緒に書ける（文字[IMAGE 1]）。図の位置は、この記号だけで決まる（ほかに持たない）。テーブルには記号のまま出し、PDF の字には
+  入れない。PDF では、記号と字の並びのとおりに、上の行の字を図の上、下の行の字を図の下、同じ行の前の字を図の左、後ろの字を図の
+  右に置く（同日 班長指示。textlayout.arrange）。
 セルの中の改行は、字の中の改行（\\n）で持つ（構文ファイルでは <br> と書く。vatb.py）。
 """
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 TITLE, CENTER, RIGHT, LEFT = ":=: ", ":-: ", "--: ", ":-- "
 ALIGN_MARKS = (TITLE, CENTER, RIGHT, LEFT)
+TOP, MIDDLE, BOTTOM = ":^: ", ":|: ", ":_: "
 INDENT_RE = re.compile(r"->(\d{1,2}) ")
-_LEAD_RE = re.compile(r"^(?:(:=: |:-: |--: |:-- )|->(\d{1,2}) )")
+_LEAD_RE = re.compile(r"^(?:(:=: |:-: |--: |:-- )|(:\^: |:\|: |:_: )|->(\d{1,2}) )")
+IMAGE_RE = re.compile(r"\[(?i:image) ([1-9][0-9]{0,4})\](?:\{([1-9][0-9]{0,2})行([1-9][0-9]{0,2})列\})?")
+_IMAGE_PLACE = "\ufdd0"         # 書式の記号を読む間、図の記号の代わりに置く字（文字として使われない符号）
+_DISTRIBUTED_RE = re.compile(r"\[([^\[\]\n]+)\]\{\d{1,2}\}")        # 均等割付で囲んだ字の全体（fullmatch で使う）
 _INLINE_RE = re.compile(r"\[([^\[\]\n]+)\]\{(\d{1,2})\}|\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|\*(.+?)\*|==(.+?)==")
 
 
 @dataclass
 class Lead:
     align: str = ""       # ALIGN_MARKS のいずれか（なければ ""）
+    valign: str = ""      # 上下の配置（TOP・MIDDLE・BOTTOM。なければ ""＝上）
     indent: int = 0       # 左インデント（全角の字数）
     body: str = ""        # 記号の後ろの字
 
@@ -35,20 +46,23 @@ class Run:
     dots: bool = False
     highlight: bool = False
     distribute: int = 0
+    image: bool = False         # 図の記号（runs の images が真のときだけ）
 
 
 def split_lead(text):
-    """行頭の記号を読む（配置とインデントは、どちらが先でもよい）。"""
+    """行頭の記号を読む（左右の配置・上下の配置・インデントは、どの順でもよい）。"""
     lead = Lead()
     rest = text
-    for _ in range(2):
+    for _ in range(3):
         m = _LEAD_RE.match(rest)
         if not m:
             break
         if m.group(1) and not lead.align:
             lead.align = m.group(1)
-        elif m.group(2) and not lead.indent:
-            lead.indent = int(m.group(2))
+        elif m.group(2) and not lead.valign:
+            lead.valign = m.group(2)
+        elif m.group(3) and not lead.indent:
+            lead.indent = int(m.group(3))
         else:
             break
         rest = rest[m.end():]
@@ -56,32 +70,49 @@ def split_lead(text):
     return lead
 
 
-def join_lead(align, indent, body):
-    """行頭の記号を付けた字を作る（配置、インデントの順）。左揃え（:-- ）は付けない。"""
-    head = align if align and align != LEFT else ""
-    if indent:
-        head += f"->{indent} "
-    return head + body
+def join_lead(lead, **changes):
+    """行頭の記号（Lead。changes の項目は、その値に替える）を付けた字を作る（左右の配置、上下の配置、インデントの順）。既定の左（:-- ）
+    と上（:^: ）は付けない。"""
+    lead = replace(lead, **changes)
+    head = (lead.align if lead.align != LEFT else "") + (lead.valign if lead.valign != TOP else "")
+    if lead.indent:
+        head += f"->{lead.indent} "
+    return head + lead.body
 
 
-def runs(body, bold=False, dots=False, highlight=False):
-    """字の記号を読み、Run の並びにする（記号は除く）。閉じていない記号は、字のまま残す。"""
+def runs(body, images=False):
+    """字の記号を読み、Run の並びにする（記号は除く）。閉じていない記号は、字のまま残す。図の記号は除き、images が真なら、
+    記号のままの Run（image が真）にして残す。書式の記号が図の記号をまたいでいても（**文字[IMAGE 1]文字**）、書式は字に効く。"""
+    pictures = [m.group(0) for m in IMAGE_RE.finditer(body)]
+    if not pictures:
+        return _runs(body)
+    out = []
+    for run in _runs(IMAGE_RE.sub(_IMAGE_PLACE, body)):
+        for k, part in enumerate(run.text.split(_IMAGE_PLACE)):
+            if k and images and pictures:
+                out.append(Run(pictures.pop(0), image=True))
+            if part:
+                out.append(replace(run, text=part))
+    return out
+
+
+def _runs(body, bold=False, dots=False, highlight=False):
     out = []
     pos = 0
     for m in _INLINE_RE.finditer(body):
         if m.start() > pos:
             out.append(Run(body[pos:m.start()], bold, dots, highlight))
         if m.group(1) is not None:
-            plain = "".join(r.text for r in runs(m.group(1), bold, dots, highlight))
+            plain = "".join(r.text for r in _runs(m.group(1), bold, dots, highlight))
             out.append(Run(plain, bold, dots, highlight, int(m.group(2))))
         elif m.group(3) is not None:
-            out += runs(m.group(3), True, True, highlight)
+            out += _runs(m.group(3), True, True, highlight)
         elif m.group(4) is not None:
-            out += runs(m.group(4), True, dots, highlight)
+            out += _runs(m.group(4), True, dots, highlight)
         elif m.group(5) is not None:
-            out += runs(m.group(5), bold, True, highlight)
+            out += _runs(m.group(5), bold, True, highlight)
         else:
-            out += runs(m.group(6), bold, dots, True)
+            out += _runs(m.group(6), bold, dots, True)
         pos = m.end()
     if pos < len(body):
         out.append(Run(body[pos:], bold, dots, highlight))
@@ -111,59 +142,112 @@ def mark_positions(text):
             out.update(range(b - width, b))
             walk(m.group(g), m.start(g) + offset)
     walk(lead.body, start)
+    for m in IMAGE_RE.finditer(text):
+        out.update(range(m.start(), m.end()))
     return out
 
 
-def plain(text):
-    """記号を除いた字（画面の表示・検索・PDF の字との突き合わせに使う）。"""
-    return "".join(r.text for r in runs(split_lead(text).body))
+def plain(text, images=False):
+    """記号を除いた字（画面の表示・検索・PDF の字との突き合わせに使う）。images が真なら、図の記号は残す。"""
+    return "".join(r.text for r in runs(split_lead(text).body, images=images))
 
 
-def toggle_align(text, align):
-    """配置の記号を付け替える。同じ記号がすでにあれば外す。"""
+# ---------- 図の記号 ----------
+
+def image_mark(number, rows=1, cols=1):
+    return f"[IMAGE {number}]" + (f"{{{rows}行{cols}列}}" if (rows, cols) != (1, 1) else "")
+
+
+def image_names(numbers):
+    """知らせの文に入れる図の名前（「[IMAGE 1]、[IMAGE 2]」。10 個まで）。"""
+    return "、".join(image_mark(n) for n in numbers[:10])
+
+
+def find_images(text):
+    """字の中の図の記号の [(番号, 行の数, 列の数)]。"""
+    if "[" not in text:
+        return []
+    return [(int(m.group(1)), int(m.group(2) or 1), int(m.group(3) or 1)) for m in IMAGE_RE.finditer(text)]
+
+
+def replace_image(text, number, new):
+    """字の中の図 number の記号を new に替える。new が空の字なら消す（記号だけの行は、行ごと消す）。"""
+    start = len(text) - len(split_lead(text).body)
+    for m in reversed(list(IMAGE_RE.finditer(text))):
+        if int(m.group(1)) != number:
+            continue
+        a, b = m.span()
+        if not new and (a == start or text[a - 1] == "\n") and (b == len(text) or text[b] == "\n"):
+            if b < len(text):
+                b += 1
+            elif a > start:
+                a -= 1
+        text = text[:a] + new + text[b:]
+    return text
+
+
+def _segments(body):
+    """字を、図の記号と改行の所で分ける（書式のボタンが、図の記号を巻き込まず、並びも変えないようにするため。書式の記号は行を
+    またぐと読まれないので、行ごとに付ける。2026-12-13）。[(字, 書式を付ける字か)]。"""
+    out, pos = [], 0
+    for m in re.finditer(rf"(?:\n|{IMAGE_RE.pattern})+", body):
+        out += [(body[pos:m.start()], m.start() > pos), (m.group(0), False)]
+        pos = m.end()
+    return out + [(body[pos:], pos < len(body))]
+
+
+def alignment(text):
+    """セルの字の (左右, 上下) の配置の記号（記号がなければ、既定の LEFT・TOP）。:=: は、セルでは中央と同じ。"""
     lead = split_lead(text)
-    new = "" if lead.align == align else align
-    return join_lead(new, lead.indent, lead.body)
+    return (CENTER if lead.align == TITLE else lead.align or LEFT, lead.valign or TOP)
+
+
+def slack(text):
+    """セルの字・図の (左, 上) に、空いた幅・高さのうちどれだけを取るか（0 左・上、0.5 中央、1 右・下）。"""
+    align, valign = alignment(text)
+    return {CENTER: 0.5, RIGHT: 1.0}.get(align, 0.0), {MIDDLE: 0.5, BOTTOM: 1.0}.get(valign, 0.0)
+
+
+def set_align(text, field, mark):
+    """左右の配置（field が "align"）か上下の配置（"valign"）を mark にする。"""
+    return text if alignment(text)[0 if field == "align" else 1] == mark else join_lead(split_lead(text), **{field: mark})
 
 
 def toggle_indent(text):
     lead = split_lead(text)
-    return join_lead(lead.align, 0 if lead.indent else 1, lead.body)
+    return join_lead(lead, indent=0 if lead.indent else 1)
 
 
 def _wrapped(body, mark):
     return len(body) >= 2 * len(mark) and body.startswith(mark) and body.endswith(mark)
 
 
+def _marked(body, mark):
+    """字の全体が mark で囲んであるか（太字だけの字〔**語**〕は、傍点〔*〕で囲んであるとは数えない）。"""
+    return _wrapped(body, mark) and not (mark == "*" and _wrapped(body, "**") and not _wrapped(body, "***"))
+
+
+def _toggle(text, marked, add, strip):
+    """セルの字全体（行頭の記号の後ろ。図の記号と改行で分けた、それぞれの字）に記号を add(字) で付ける。どの字にも付いていれば
+    （marked(字)）、strip(字) で外す。"""
+    lead = split_lead(text)
+    parts = _segments(lead.body)
+    if all(marked(t) for t, is_text in parts if is_text):
+        change = strip
+    else:
+        change = lambda t: t if marked(t) else add(t)
+    return join_lead(lead, body="".join(change(t) if is_text else t for t, is_text in parts))
+
+
 def toggle_wrap(text, mark):
     """セルの字全体（行頭の記号の後ろ）を mark（** * ==）で囲む。すでに囲んであれば外す。空のセルは変えない。"""
-    lead = split_lead(text)
-    body = lead.body
-    if not body:
-        return text
-    if mark == "*" and _wrapped(body, "**") and not _wrapped(body, "***"):
-        new = "*" + body + "*"                                  # 太字に傍点を重ねる（***語***）
-    elif mark == "**" and _wrapped(body, "*") and not _wrapped(body, "**"):
-        new = "**" + body + "**"
-    elif _wrapped(body, mark) and not (mark == "*" and _wrapped(body, "**") and not _wrapped(body, "***")):
-        new = body[len(mark):-len(mark)]
-    else:
-        new = mark + body + mark
-    return join_lead(lead.align, lead.indent, new)
+    return _toggle(text, lambda t: _marked(t, mark), lambda t: mark + t + mark, lambda t: t[len(mark):-len(mark)])
 
 
 def toggle_distribute(text):
     """セルの字全体を均等割付にする（[語]{字数}。字数は字の数。もう一度押すと外す）。"""
-    lead = split_lead(text)
-    body = lead.body
-    m = re.fullmatch(r"\[([^\[\]\n]+)\]\{\d{1,2}\}", body)
-    if m:
-        new = m.group(1)
-    elif body and "\n" not in body:
-        new = f"[{body}]{{{len(plain(body))}}}"
-    else:
-        return text
-    return join_lead(lead.align, lead.indent, new)
+    return _toggle(text, _DISTRIBUTED_RE.fullmatch, lambda t: f"[{t}]{{{len(plain(t))}}}",
+                   lambda t: _DISTRIBUTED_RE.fullmatch(t).group(1))
 
 
 def wrap_selection(text, start, end, mark):
@@ -181,8 +265,9 @@ def wrap_selection(text, start, end, mark):
 
 
 def distribute_selection(text, start, end):
+    """字の start〜end（選んだ所）を均等割付にする。すでに均等割付なら外す。"""
     sel = text[start:end]
-    m = re.fullmatch(r"\[([^\[\]\n]+)\]\{\d{1,2}\}", sel)
+    m = _DISTRIBUTED_RE.fullmatch(sel)
     if m:
         inner = m.group(1)
         return text[:start] + inner + text[end:], start, start + len(inner)

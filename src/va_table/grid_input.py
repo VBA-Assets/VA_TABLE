@@ -292,6 +292,10 @@ class GridInput:
             if self.pen:
                 self.host.set_pen(False)
                 return "break"
+            if self.cut is not None:            # 切り取りをやめる（Excel と同じ）
+                self.cut = None
+                self.redraw_selection()
+                return "break"
             if self.areas or self.connector is not None:     # 足した範囲をやめ、今の範囲だけにする
                 self.sel.single()
                 self._selected()

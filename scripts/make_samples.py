@@ -51,8 +51,9 @@ def make_pdf_and_vatb():
     with tempfile.TemporaryDirectory() as folder:
         os.environ["VA_TABLE_CONFIG_DIR"] = folder          # 利用者の設定には書かない
         from va_table import config, vatb
-        from va_table.book import (BORDER_ALL, BORDER_BOTTOM, BORDER_OUTSIDE, DOUBLE, DOWN, RIGHT, THICK, THIN,
-                                   Connector, Sheet)
+        from va_table.book import Sheet
+        from va_table.sheet_lines import (BORDER_ALL, BORDER_BOTTOM, BORDER_OUTSIDE, DOUBLE, DOWN, RIGHT, THICK,
+                                          THIN, Connector)
         from va_table.session import Session
 
         s = Session(config.AppConfig(vatb_folder=str(OUT)))
@@ -124,7 +125,8 @@ def make_pages_sample():
     with tempfile.TemporaryDirectory() as folder:
         os.environ["VA_TABLE_CONFIG_DIR"] = folder
         from va_table import config, vatb
-        from va_table.book import BORDER_ALL, BORDER_BOTTOM, DOUBLE, THIN, Sheet
+        from va_table.book import Sheet
+        from va_table.sheet_lines import BORDER_ALL, BORDER_BOTTOM, DOUBLE, THIN
         from va_table.session import Session
 
         def table(sheet, title, header, rows, widths):

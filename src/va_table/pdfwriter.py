@@ -23,7 +23,7 @@ from .doctypes import PAGE_NUMBER_BOTTOM_RIGHT, PAGE_NUMBER_NONE, PAGE_NUMBER_TO
 from .fonts import default_fonts, register_font
 from .layout import AREA_FONT_SIZE, REPEAT_KEY, bottom_number_baseline, top_number_baseline
 from .lines import DOUBLE_GAP, LINE_STYLES, offset_path, segments
-from .book import THIN
+from .sheet_lines import THIN
 from .pdfimages import draw_missing, insert_images
 
 DOT_RADIUS = 0.06               # 傍点の黒丸の半径（字の大きさの倍）

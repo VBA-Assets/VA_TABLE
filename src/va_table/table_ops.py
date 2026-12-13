@@ -1,15 +1,15 @@
-"""表の操作（セルの字・書式・列の幅と行の高さ・行と列の挿入と削除・コピーと貼り付け・元に戻す・シート）。
-罫線・斜線・コネクタの操作は line_ops.py。図の操作は image_ops.py（Ctrl+V の画像も、字がないときは image_ops.paste_picture に渡す）。
+"""表の操作（元に戻す・シート・セルの字・見出し・表題・列の幅と行の高さ・行と列の挿入と削除・折り返し）。
+書式は format_ops.py、コピーと貼り付けは copy_ops.py、フィルタは filter_ops.py、罫線・斜線・コネクタは line_ops.py、図は image_ops.py。
 
 メインの画面（app.MainWindow）の部品（mixin）。表を変える操作は、すべて begin_change（Ctrl+Z の記録）→ 変える → changed の順にする。
 """
 import copy
-import re
-from tkinter import TclError, messagebox
+from tkinter import messagebox
 
-from . import APP_NAME, clipboard, filtering, marks
-from .book import MAX_SIZE_MM, MIN_SIZE_MM, Sheet, col_name, validate_name
-from .dialogs import AreaDialog, FilterDialog, NameDialog
+from . import APP_NAME, filtering, marks
+from .book import MAX_SIZE_MM, MIN_SIZE_MM, Sheet, validate_name
+from .cells import col_name
+from .dialogs import AreaDialog, NameDialog
 from .fields import format_number, parse_number
 from .layout import page_plan
 
@@ -28,7 +28,8 @@ class TableMixin:
                 (g.anchor, g.cursor))
 
     def begin_change(self):
-        """表を変える前に呼ぶ（今の形を Ctrl+Z の記録に入れる）。"""
+        """表を変える前に呼ぶ（今の形を Ctrl+Z の記録に入れる）。切り取って貼り付けていない範囲は、やめる（Excel と同じ）。"""
+        self.grid.cut = None
         self._undo.append(self._snapshot())
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
@@ -182,6 +183,8 @@ class TableMixin:
     def set_cell_text(self, r, c, text):
         """セルの字を入れる（仮名化した語は記号にする）。"""
         text = self.session.dictionary.pseudonymize(text)
+        if not marks.split_lead(text).body:         # 配置の記号だけで、字がない
+            text = ""
         if text == self.current_sheet.text(r, c):
             self.grid.redraw()
             return
@@ -224,115 +227,6 @@ class TableMixin:
         s.remove_images(g.ranges())
         self.changed("図を削除しました（Ctrl+Z で元に戻せます）。" if pictures else None)
 
-    def _apply_to_cells(self, func, status=None):
-        """選んだセル（字のあるもの）の字を func(字) にする。"""
-        s = self.current_sheet
-        cells = [k for k in self.grid.selected_cells() if s.text(*k)]
-        new = {k: func(s.text(*k)) for k in cells}
-        if all(new[k] == s.text(*k) for k in cells):
-            return False
-        self.begin_change()
-        for k, t in new.items():
-            s.set_text(*k, t)
-        self.changed(status)
-        return True
-
-    # ---------- 書式（行頭の記号・字の記号。VA Document と同じ記号） ----------
-
-    def on_wrap(self, mark):
-        """［太字］［傍点］［蛍光ペン］。入力欄で字を選んでいれば、その字を囲む。そうでなければ、選んだセルの字全体を囲む。"""
-        ed = self.grid.editor
-        if ed is not None:
-            try:
-                start, end = ed.index("sel.first"), ed.index("sel.last")
-            except TclError:
-                start = end = None
-            text = self.grid.editor_text()
-            if start is not None:
-                a, b = _offset(ed, start), _offset(ed, end)
-                new, a, b = marks.wrap_selection(text, a, b, mark)
-            else:
-                new = marks.toggle_wrap(text, mark)
-                a, b = 0, len(new)
-            _set_editor(ed, new, a, b)
-            return
-        self._apply_to_cells(lambda t: marks.toggle_wrap(t, mark))
-
-    def on_highlight(self):
-        """［蛍光ペン］（Ctrl+Alt+H）。Word と同じく、字を選んでいれば（入力欄で選んだ字、または2つ以上のセル）、すぐ付ける。
-        選んでいなければ（セル1つだけ）、蛍光ペンの状態にし、その後にマウスで選んだ範囲の字に付ける（2026-11-30 班長指示
-        「ボタンを押してから範囲を選ぶ」）。蛍光ペンの状態は、もう一度押すか、Esc を押すか、字を直し始めるとやめる。"""
-        if self.grid.pen:
-            self.set_pen(False)
-            return
-        ed = self.grid.editor
-        if (ed.tag_ranges("sel") if ed is not None else len(self.grid.selected_cells()) > 1):
-            self.on_wrap("==")
-            return
-        self.grid.commit_edit()
-        self.set_pen(True)
-
-    def set_pen(self, on):
-        self.grid.set_pen(on)
-        self.highlight_button.state(["pressed"] if on else ["!pressed"])
-        self.status.configure(text="蛍光ペン：選んだ範囲の字に付けます（付いていれば外します）。やめるときは、もう一度［蛍光ペン］を"
-                                   "押すか、Esc を押してください。" if on else "")
-
-    def on_pen_stroke(self):
-        """蛍光ペンの状態で、マウスで範囲を選び終えたとき。"""
-        if not self._apply_to_cells(lambda t: marks.toggle_wrap(t, "==")):
-            self.status.configure(text="蛍光ペン：字のあるセルを選んでください。やめるときは、もう一度［蛍光ペン］を押すか、"
-                                       "Esc を押してください。")
-
-    def on_distribute(self):
-        ed = self.grid.editor
-        if ed is not None:
-            text = self.grid.editor_text()
-            try:
-                a, b = _offset(ed, ed.index("sel.first")), _offset(ed, ed.index("sel.last"))
-                new, a, b = marks.distribute_selection(text, a, b)
-            except TclError:
-                new = marks.toggle_distribute(text)
-                a, b = 0, len(new)
-            _set_editor(ed, new, a, b)
-            return
-        self._apply_to_cells(marks.toggle_distribute)
-
-    def on_align(self, align):
-        """［中央］［右］：セルの字の先頭の配置の記号を付け替える（もう一度押すと外す）。空のセルにも付ける
-        （後から打つ字の配置）。"""
-        ed = self.grid.editor
-        if ed is not None:
-            new = marks.toggle_align(self.grid.editor_text(), align)
-            _set_editor(ed, new, len(new), len(new))
-            return
-        s = self.current_sheet
-        cells = self.grid.selected_cells()
-        texts = [s.text(*k) for k in cells]
-        # 選んだセルがすべて同じ記号なら外し、そうでなければ、その記号にそろえる（VA Document の配置のボタンと同じ）
-        remove = all(marks.split_lead(t).align == align for t in texts)
-        self.begin_change()
-        for k, t in zip(cells, texts):
-            lead = marks.split_lead(t)
-            s.set_text(*k, marks.join_lead("" if remove else align, lead.indent, lead.body))
-        self.changed()
-
-    def on_indent(self):
-        ed = self.grid.editor
-        if ed is not None:
-            new = marks.toggle_indent(self.grid.editor_text())
-            _set_editor(ed, new, len(new), len(new))
-            return
-        s = self.current_sheet
-        cells = self.grid.selected_cells()
-        texts = [s.text(*k) for k in cells]
-        remove = all(marks.split_lead(t).indent for t in texts)
-        self.begin_change()
-        for k, t in zip(cells, texts):
-            lead = marks.split_lead(t)
-            s.set_text(*k, marks.join_lead(lead.align, 0 if remove else 1, lead.body))
-        self.changed()
-
     # ---------- 各ページに繰り返す見出し（右クリックのメニュー。2026-11-29 班長指示） ----------
 
     def is_title_lines(self, axis):
@@ -371,87 +265,7 @@ class TableMixin:
             self.changed(message)
         self.grid.body.focus_set()
 
-    # ---------- フィルタと並べ替え（見出しの行の▼。2026-11-29 班長指示） ----------
-
-    def on_filter_button(self, col):
-        """見出しの行の▼を押した：並べ替えるか、フィルタを掛ける。"""
-        self.grid.commit_edit()
-        s = self.current_sheet
-        a = filtering.area(s)
-        if a is None or col not in a.cols:
-            return
-        if filtering.blocking_lines(s, a):
-            messagebox.showinfo(APP_NAME, "見出しの行より下に線（コネクタ）・斜線・図があるため、並べ替えとフィルタはできません"
-                                "（行を動かすと、線・斜線・図の位置がずれるため）。", parent=self)
-            return
-        real = lambda text: self.session.dictionary.restore(text)[0]
-        values = filtering.values(s, a, col, real)
-        checked = set(values) & s.filters[col] if col in s.filters else set(values)
-        name = filtering.shown(s.text(a.head, col)) or f"{col_name(col)} 列"
-        result = FilterDialog(self, name, values, checked).result
-        if result is None:
-            return
-        kind, chosen = result
-        if kind in ("asc", "desc"):
-            self.sort_column(col, kind == "desc")
-            return
-        filters = dict(s.filters)
-        if kind == "clear":
-            filters.pop(col, None)
-        else:
-            filters[col] = set(chosen)
-        if filters == s.filters:
-            return
-        self._set_filters(filters, a)
-
-    def _set_filters(self, filters, a):
-        s = self.current_sheet          # フィルタは画面だけのもの（PDF・構文ファイル・Ctrl+Z の記録には入れない）
-        s.filters = filters
-        if filters:
-            filtering.apply(s)
-        else:
-            filtering.clear(s)
-        self._filter_changed(a)
-
-    def _filter_changed(self, a):
-        """フィルタを変えた後：表を描き直し、何行を出しているかを知らせる。"""
-        s, g = self.current_sheet, self.grid
-        r, c = g.cursor
-        if r in s.hidden and a is not None:
-            r = a.head
-        g.sel.set((r, c))
-        if s.filters:
-            message = (f"{len(a.rows)} 行のうち {len(a.rows) - len(s.hidden)} 行を見せています（画面だけです。PDF には、すべての行が"
-                       "出ます）。")
-        else:
-            message = "フィルタを解除して、すべての行を出しました。"
-        g.redraw()
-        self._show_cell_info()
-        self.status.configure(text=message)
-        g.see(r, c)
-
-    def sort_column(self, col, descending):
-        """col 列の順に、データの行を並べ替える（Ctrl+Z で戻せる）。"""
-        s = self.current_sheet
-        a = filtering.area(s)
-        real = lambda text: self.session.dictionary.restore(text)[0]
-        self.begin_change()
-        self._fit_from = None       # 行の高さは、行と一緒に動かす
-        if not filtering.sort(s, a, col, descending, real):
-            self._undo.pop()
-            self.status.configure(text="並びは変わりません。")
-            return
-        self.grid.changed_marks = set()
-        filtering.apply(s)
-        self.changed(f"{len(a.rows)} 行を{'降順' if descending else '昇順'}に並べ替えました（Ctrl+Z で元に戻せます）。")
-
-    def filtered_refuse(self, what):
-        """フィルタで行を隠している間は、隠れた行も変わってしまう操作を断る。断ったら True。"""
-        if not self.current_sheet.hidden:
-            return False
-        messagebox.showinfo(APP_NAME, f"フィルタで行を隠している間は、{what}できません。じょうごの形の▼を押して、"
-                            "［この列のフィルタを解除］してから、もう一度お試しください。", parent=self)
-        return True
+    # ---------- 表題・ヘッダー・フッター ----------
 
     def on_title(self):
         """［表題］：今のシートの表の上に置く表題を決める（表のセルではなく、ヘッダー・フッターと同じようにシートごとに決める。
@@ -486,7 +300,7 @@ class TableMixin:
         if result is None:
             return
         text, align = result
-        new = self.session.dictionary.pseudonymize(marks.join_lead(align, 0, text) if text else "")
+        new = self.session.dictionary.pseudonymize(marks.join_lead(marks.Lead(align=align, body=text)) if text else "")
         if new == getattr(s, part):
             return
         self.begin_change()
@@ -518,7 +332,7 @@ class TableMixin:
             self.begin_change()
             for k in lines:
                 sizes[k] = v
-            self.changed(f"{_spans('列' if axis == 'col' else '行', lines)}の{'幅' if axis == 'col' else '高さ'}を {format_number(v)} mm にしました。")
+            self.changed(f"{_size_label(axis, lines)}を {format_number(v)} mm にしました。")
         self._sync_size_boxes()
         self.grid.body.focus_set()
         return "break"
@@ -528,7 +342,7 @@ class TableMixin:
         s = self.current_sheet
         sizes = s.col_widths if axis == "col" else s.row_heights
         new = self.session.autofit_sizes(s, axis, lines)
-        what = f"{_spans('列' if axis == 'col' else '行', lines)}の{'幅' if axis == 'col' else '高さ'}"
+        what = _size_label(axis, lines)
         if not new:
             self.status.configure(text=f"{what}は、変えるところがありません。")
             return
@@ -593,73 +407,9 @@ class TableMixin:
             self.changed("字を折り返すようにしました。" if on else "字を折り返さないようにしました。")
         self.grid.body.focus_set()
 
-    # ======================================================================
-    # コピー・切り取り・貼り付け（タブ区切りの字。Excel のセルのコピーと同じ形）
-    # ======================================================================
-
-    def _focus_is_text(self):
-        w = self.focus_get()
-        return w is not None and w.winfo_class() in ("Text", "TEntry", "Entry", "TSpinbox", "TCombobox")
-
-    def on_copy_cells(self, cut=False):
-        if self._focus_is_text():
-            return False
-        if not self.single_range("切り取り" if cut else "コピー"):
-            return True
-        s = self.current_sheet
-        r1, c1, r2, c2 = self.grid.selection()
-        shown = s.shown_rows(r1, r2)
-        rows = []
-        for r in shown:
-            rows.append("\t".join(_tsv_cell(s.text(r, c)) for c in range(c1, c2 + 1)))
-        self.clipboard_clear()
-        self.clipboard_append("\r\n".join(rows) + "\r\n")
-        if cut:
-            cells = [(r, c) for r in shown for c in range(c1, c2 + 1) if s.text(r, c)]
-            if cells:
-                self.begin_change()
-                for k in cells:
-                    s.set_text(*k, "")
-                self.changed("切り取りました。")
-        else:
-            self.status.configure(text="コピーしました（仮名化した語は、記号のままです）。")
-        return True
-
-    def on_paste_cells(self):
-        """Ctrl+V：クリップボードの字（Excel のセルのコピーと同じタブ区切り）を貼る。エクスプローラーでコピーしたファイル・字が
-        なく画像があるときは、選んだ範囲に図として入れる（何を先に見るかは clipboard.peek）。"""
-        if self._focus_is_text():
-            return False
-        content = clipboard.peek(self)      # 何を先に見るかの決まりは clipboard.py
-        if content.kind == clipboard.FILES:
-            self.paste_picture(files=True)  # パスは字として貼らない。画像のファイルなら図として入れる
-            return True
-        if content.kind != clipboard.TEXT:
-            self.paste_picture()
-            return True
-        data = content.text
-        rows = parse_tsv(data)
-        if not rows:
-            return True
-        s = self.current_sheet
-        r0, c0 = self.grid.selection()[:2]
-        # 絞り込んでいるときは、見えている行に順に貼る（隠れた行は変えない）
-        targets = s.shown_rows(r0)[:len(rows)]
-        targets += range(s.rows, s.rows + len(rows) - len(targets))     # 足りない分は、下に行を足す
-        need_r, need_c = targets[-1] + 1, c0 + max(len(row) for row in rows)
-        self.begin_change()
-        if need_r > s.rows:
-            s.insert_rows(s.rows, need_r - s.rows)
-        if need_c > s.cols:
-            s.insert_cols(s.cols, need_c - s.cols)
-        for i, row in enumerate(rows):
-            for j, text in enumerate(row):
-                if targets[i] < s.rows and c0 + j < s.cols:
-                    s.set_text(targets[i], c0 + j, self.session.dictionary.pseudonymize(text))
-        g = self.grid
-        g.sel.set((r0, c0), (min(targets[-1], s.rows - 1), min(c0 + max(len(row) for row in rows) - 1, s.cols - 1)))
-        self.changed("貼り付けました（仮名化した語は、記号にしました）。")
-        return True
+def _size_label(axis, lines):
+    """幅・高さを変えた列・行の名前（"B〜D 列の幅"、"2 行目の高さ"）。"""
+    return f"{_spans('列', lines)}の幅" if axis == "col" else f"{_spans('行', lines)}の高さ"
 
 
 def _spans(name, indices):
@@ -673,58 +423,3 @@ def _spans(name, indices):
             runs.append([k, k])
     text = "・".join(label(a) if a == b else f"{label(a)}〜{label(b)}" for a, b in runs)
     return f"{text} 列" if name == "列" else f"{text} 行目"
-
-
-def _offset(text_widget, index):
-    """Text の位置（"1.3"）を、字の何字目かにする。"""
-    return len(text_widget.get("1.0", index))
-
-
-def _set_editor(ed, text, a, b):
-    ed.delete("1.0", "end")
-    ed.insert("1.0", text)
-    ed.tag_remove("sel", "1.0", "end")
-    if a != b:
-        ed.tag_add("sel", f"1.0+{a}c", f"1.0+{b}c")
-    ed.mark_set("insert", f"1.0+{b}c")
-    ed.focus_set()
-
-
-def _tsv_cell(text):
-    if any(ch in text for ch in '\t\n"'):
-        return '"' + text.replace('"', '""') + '"'
-    return text
-
-
-def parse_tsv(data):
-    """タブ区切りの字（Excel のセルのコピー）を、行と列の並びにする。" で囲んだ字の中の改行・タブはセルの字とする。"""
-    data = data.replace("\r\n", "\n").replace("\r", "\n")
-    if data.endswith("\n"):
-        data = data[:-1]
-    rows, row, cell, i, quoted = [], [], [], 0, False
-    while i < len(data):
-        ch = data[i]
-        if quoted:
-            if ch == '"' and i + 1 < len(data) and data[i + 1] == '"':
-                cell.append('"')
-                i += 2
-                continue
-            if ch == '"':
-                quoted = False
-            else:
-                cell.append(ch)
-        elif ch == '"' and not cell:
-            quoted = True
-        elif ch == "\t":
-            row.append("".join(cell))
-            cell = []
-        elif ch == "\n":
-            row.append("".join(cell))
-            rows.append(row)
-            row, cell = [], []
-        else:
-            cell.append(ch)
-        i += 1
-    row.append("".join(cell))
-    rows.append(row)
-    return [[re.sub(r"[\x00-\x08\x0b-\x1f]", "", t) for t in r] for r in rows]

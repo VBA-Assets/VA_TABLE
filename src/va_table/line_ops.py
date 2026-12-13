@@ -1,15 +1,17 @@
 """罫線・斜線・コネクタ（家系図の線）の操作（table_ops.py から分けた。2026-12-06 班長指示）。メインの画面（app.MainWindow）の
 部品（mixin）。表を変える操作は、ほかの表の操作と同じく begin_change → 変える → changed の順にする。
 
-・罫線は、［罫線］のメニュー（book.BORDER_COMMANDS。Excel と同じ項目）で引く。線の種類は項目で決まる。
-・斜線は、［罫線］のメニューの最後の［右下がり斜線］［右上がり斜線］で、範囲の全体の対角に引く（book.Sheet.toggle_diagonals）。
+・罫線は、［罫線］のメニュー（sheet_lines.BORDER_COMMANDS。Excel と同じ項目）で引く。線の種類は項目で決まる。
+・斜線は、［罫線］のメニューの最後の［右下がり斜線］［右上がり斜線］で、範囲の全体の対角に引く（Sheet.toggle_diagonals）。
 ・コネクタは、VAコネクトと同じく、始点の範囲を選び、Ctrl を押しながら終点の範囲を選んで、［右へ引く］［下へ引く］で引く。
 ・Delete で線を消す処理は、ほかのセルの消し方と同じ所（table_ops.on_delete）にある。
 """
 from tkinter import messagebox
 
 from . import APP_NAME
-from .book import BORDER_COMMAND, BORDER_NONE, Connector, Sheet, check_connector, range_address
+from .book import Sheet
+from .cells import range_address
+from .sheet_lines import BORDER_COMMAND, BORDER_NONE, Connector, check_connector
 
 
 class LineMixin:
@@ -17,7 +19,7 @@ class LineMixin:
     # ---------- 罫線 ----------
 
     def on_border(self, command):
-        """［罫線］のメニューの項目（book.BORDER_COMMANDS の名前。「下罫線」など）で、罫線を引く・消す。線の種類は項目で決まる
+        """［罫線］のメニューの項目（sheet_lines.BORDER_COMMANDS の名前。「下罫線」など）で、罫線を引く・消す。線の種類は項目で決まる
         （Excel と同じ。コネクタの［線の種類］は使わない。2026-11-28 班長指示）。Ctrl で離れた範囲を足していれば、範囲ごとに
         引く（外枠なら、範囲ごとの外枠。Excel と同じ）。［枠なし］は斜線も消す（Excel の［枠なし］が斜線も消すのと同じ）。
         斜線の項目（引き方が斜線の向きの組）は on_diagonal に渡す。"""
@@ -67,9 +69,8 @@ class LineMixin:
         if why:
             messagebox.showinfo(APP_NAME, why, parent=self)
             return
-        k = Connector(start[0], start[1], end[0], end[1], direction, bool(self.from_center_var.get()),
-                      bool(self.corner_var.get()), self.line_kind.get(), start[2], start[3], end[2], end[3],
-                      bool(self.cross_var.get()))
+        k = Connector.between(start, end, direction, bool(self.from_center_var.get()), bool(self.corner_var.get()),
+                              self.line_kind.get(), cross=bool(self.cross_var.get()))
         s = self.current_sheet
         self.begin_change()
         s.connectors.append(k)

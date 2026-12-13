@@ -27,7 +27,7 @@ from itertools import accumulate
 from tkinter import font as tkfont
 
 from . import theme
-from .book import address
+from .cells import address
 from .grid_draw import HEAD_BG, GridDraw, TkMeasure
 from .grid_editor import GridEditor
 from .grid_input import GridInput
@@ -59,7 +59,7 @@ class Grid(GridDraw, GridInput, GridEditor, tk.Frame):
         self._fonts = {}
         self._measure = TkMeasure(self)
         self._drag = None
-        self._photos = {}               # 描いている図の Tk の画像（(番号, 大きさ) → 画像。grid_draw._draw_images）
+        self.cut = None                 # 切り取って、まだ貼り付けていない範囲 (シート, (上, 左, 下, 右), クリップボードに置いた字)
         self.pen = False                # 蛍光ペンの状態（押してから範囲を選ぶ。set_pen）
         self.scale = max(1.0, self.winfo_fpixels("1i") / 96)
         self.zoom = 1.0                 # 表示の倍率（1.0 が 100%）
