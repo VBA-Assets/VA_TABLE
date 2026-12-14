@@ -1,5 +1,7 @@
 # VA Table
 
+> **VA Table は、VA Document Ver500（2026年12月15日）に統合しました。** このリポジトリの更新は、Ver130 で終わりです。新しい版は [VBA-Assets/VA_DOCUMENT](https://github.com/VBA-Assets/VA_DOCUMENT) にあります。VA Document では、1つの文書に、文章のシートと表のシートを並べられます。VA Table の構文ファイル（.vatb）は、VA Document では開けません。
+
 実名を AI に渡さずに、家系図・一覧表などの表を作り、シートごとに PDF にするツールです。
 
 - Excel のようなセルの表に字を入れ、列の幅・行の高さ・罫線を整え、家系図の線（コネクタ）を引けます。
